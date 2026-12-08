@@ -114,10 +114,19 @@
                                     </button>
                                 </form>
                             @else
+                                @php
+                                    $celWaPhone = $cel->person?->whatsapp_number ?: $cel->person?->phone_primary;
+                                    $celWaUrl = $celWaPhone ? app(\App\Services\WhatsAppCloudService::class)->buildDirectLink($celWaPhone, $cel->message_body) : null;
+                                @endphp
+                                @if($celWaUrl && $cel->person?->whatsapp_opt_in)
+                                    <a href="{{ $celWaUrl }}" target="_blank" rel="noopener noreferrer" class="th-btn th-btn-success" style="width:100%;">
+                                        <i data-lucide="message-circle"></i> Open &amp; Send in WhatsApp
+                                    </a>
+                                @endif
                                 <form method="POST" action="{{ route('celebrations.dispatch', $cel->id) }}">
                                     @csrf
-                                    <button type="submit" class="th-btn th-btn-primary" style="width:100%;">
-                                        <i data-lucide="send"></i> Dispatch Approved Greeting
+                                    <button type="submit" class="th-btn th-btn-primary th-btn-sm" style="width:100%;">
+                                        <i data-lucide="send"></i> Log / Dispatch Approved Greeting
                                     </button>
                                 </form>
                             @endif

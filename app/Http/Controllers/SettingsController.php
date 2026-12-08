@@ -149,15 +149,18 @@ class SettingsController extends Controller
         $tenant->authorizePermission('integrations.manage');
 
         $data = $request->validate([
+            'whatsapp_mode' => ['nullable', 'in:direct_app,cloud_api'],
             'whatsapp_business_account_id' => ['nullable', 'string', 'max:120'],
             'whatsapp_phone_number_id' => ['nullable', 'string', 'max:120'],
             'whatsapp_access_token' => ['nullable', 'string', 'max:500'],
             'whatsapp_verify_token' => ['nullable', 'string', 'max:120'],
-            'whatsapp_api_version' => ['required', 'string', 'max:16'],
-            'whatsapp_daily_limit' => ['required', 'integer', 'min:50', 'max:100000'],
+            'whatsapp_api_version' => ['nullable', 'string', 'max:16'],
+            'whatsapp_daily_limit' => ['nullable', 'integer', 'min:50', 'max:100000'],
         ]);
 
         $uid = auth()->id();
+        $mode = $data['whatsapp_mode'] ?? (! empty($data['whatsapp_phone_number_id']) ? 'cloud_api' : 'direct_app');
+        SystemSetting::setValue('whatsapp', 'whatsapp_mode', $mode, false, $uid);
         SystemSetting::setValue('whatsapp', 'whatsapp_business_account_id', $data['whatsapp_business_account_id'] ?? '', false, $uid);
         SystemSetting::setValue('whatsapp', 'whatsapp_phone_number_id', $data['whatsapp_phone_number_id'] ?? '', false, $uid);
         if (! empty($data['whatsapp_access_token'])) {
@@ -166,12 +169,16 @@ class SettingsController extends Controller
         if (! empty($data['whatsapp_verify_token'])) {
             SystemSetting::setValue('whatsapp', 'whatsapp_verify_token', $data['whatsapp_verify_token'], true, $uid);
         }
-        SystemSetting::setValue('whatsapp', 'whatsapp_api_version', $data['whatsapp_api_version'], false, $uid);
-        SystemSetting::setValue('whatsapp', 'whatsapp_daily_limit', (string) $data['whatsapp_daily_limit'], false, $uid);
+        SystemSetting::setValue('whatsapp', 'whatsapp_api_version', $data['whatsapp_api_version'] ?? 'v21.0', false, $uid);
+        SystemSetting::setValue('whatsapp', 'whatsapp_daily_limit', (string) ($data['whatsapp_daily_limit'] ?? 250), false, $uid);
 
-        AuditService::log('integration.whatsapp_updated', 'Updated Meta WhatsApp Cloud API settings (access token encrypted at rest)');
+        AuditService::log('integration.whatsapp_updated', "Updated WhatsApp settings (mode: {$mode})");
 
-        return redirect()->route('settings.index', ['tab' => 'whatsapp'])->with('success', 'WhatsApp Cloud API credentials saved securely (tokens encrypted and never displayed in full).');
+        $msg = $mode === 'direct_app'
+            ? 'WhatsApp set to Direct App mode — clicking Send WhatsApp opens WhatsApp directly on your phone or laptop.'
+            : 'Meta WhatsApp Cloud API credentials saved securely (tokens encrypted and never displayed in full).';
+
+        return redirect()->route('settings.index', ['tab' => 'whatsapp'])->with('success', $msg);
     }
 
     public function testWhatsApp(TenantContext $tenant, WhatsAppCloudService $wa): RedirectResponse

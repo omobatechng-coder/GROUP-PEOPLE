@@ -430,6 +430,42 @@ class EmployeeController extends Controller
             'status' => 'pending',
         ]);
 
+        $waCfg = $wa->config();
+
+        if ($waCfg['is_direct_app']) {
+            $waUrl = $wa->buildDirectLink($targetPhone, $data['body']);
+            if (! $waUrl) {
+                $dm->update([
+                    'provider' => 'whatsapp_direct_app',
+                    'status' => 'failed',
+                    'failure_reason' => 'Invalid WhatsApp phone number format. Include country code or 11-digit Nigerian number.',
+                    'failed_at' => now(),
+                ]);
+
+                return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+                    ->withErrors(['whatsapp' => 'Invalid WhatsApp phone number format. Please update the employee phone number.']);
+            }
+
+            $dm->update([
+                'provider' => 'whatsapp_direct_app',
+                'status' => 'opened',
+                'provider_response' => ['direct_url' => $waUrl],
+                'submitted_at' => now(),
+            ]);
+
+            AuditService::log(
+                'whatsapp.opened_in_app',
+                'Opened WhatsApp '.($isTest ? 'test ' : '')."message directly on device for {$person->full_name} ({$targetPhone})",
+                $dm,
+                $company?->id
+            );
+
+            return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+                ->with('success', "WhatsApp message logged for {$person->full_name} and ready in WhatsApp on your phone or laptop.")
+                ->with('whatsapp_direct_url', $waUrl)
+                ->with('whatsapp_direct_name', $person->full_name);
+        }
+
         $result = $wa->sendTextOrTemplate(
             $targetPhone,
             $data['body'],
@@ -445,7 +481,7 @@ class EmployeeController extends Controller
                 'provider_response' => $result['response'] ?? null,
                 'submitted_at' => now(),
             ]);
-            AuditService::log('whatsapp.submitted', "Submitted WhatsApp ".($isTest ? 'test ' : '')."message to {$person->full_name} ({$targetPhone})", $dm, $company?->id);
+            AuditService::log('whatsapp.submitted', 'Submitted WhatsApp '.($isTest ? 'test ' : '')."message to {$person->full_name} ({$targetPhone})", $dm, $company?->id);
 
             return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
                 ->with('success', 'WhatsApp message submitted to Meta Cloud API (Status: Submitted — awaiting delivery webhook confirmation).');

@@ -218,7 +218,13 @@ class CelebrationController extends Controller
 
         $res = $service->dispatchApproved($celebration);
 
-        return back()->with('success', "Dispatch executed — WhatsApp: {$res['whatsapp_status']} | Email: {$res['email_status']}. (External delivery requires live Meta/SMTP credentials.)");
+        $redirect = back()->with('success', "Dispatch executed — WhatsApp: {$res['whatsapp_status']} | Email: {$res['email_status']}.");
+        if (! empty($res['whatsapp_direct_url'])) {
+            $redirect->with('whatsapp_direct_url', $res['whatsapp_direct_url'])
+                ->with('whatsapp_direct_name', $celebration->person?->full_name);
+        }
+
+        return $redirect;
     }
 
     public function generateDrafts(TenantContext $tenant, BirthdayService $service): RedirectResponse

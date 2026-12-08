@@ -80,8 +80,8 @@
                     </button>
                 </div>
                 <div class="th-row" style="gap:8px;font-size:11.5px;">
-                    <span class="th-badge {{ $waConfig['configured'] ? 'th-badge-info' : 'th-badge-neutral' }}">
-                        WhatsApp: {{ $waConfig['configured'] ? 'Configured' : 'Not configured' }}
+                    <span class="th-badge {{ $waConfig['configured'] ? 'th-badge-success' : 'th-badge-neutral' }}">
+                        WhatsApp: {{ $waConfig['is_direct_app'] ? 'Direct App (Phone / Laptop)' : ($waConfig['cloud_configured'] ? 'Meta Cloud API' : 'Not configured') }}
                     </span>
                     <span class="th-badge {{ $smsConfig['configured'] ? 'th-badge-info' : 'th-badge-neutral' }}">
                         SMS: {{ $smsConfig['configured'] ? strtoupper($smsConfig['provider']) : 'Not configured' }}
@@ -198,17 +198,27 @@
                             <td>
                                 @php
                                     $cls = match($dm->status) {
-                                        'delivered', 'read' => 'th-badge-success',
-                                        'submitted', 'sent' => 'th-badge-info',
+                                        'delivered', 'read', 'opened' => 'th-badge-success',
+                                        'submitted', 'sent', 'ready' => 'th-badge-info',
                                         'failed' => 'th-badge-danger',
                                         default => 'th-badge-warning',
                                     };
+                                    $statusLabel = match($dm->status) {
+                                        'opened' => 'Opened in WhatsApp',
+                                        'ready' => 'Ready in WhatsApp',
+                                        default => ucfirst($dm->status),
+                                    };
+                                    $directUrl = $dm->provider_response['direct_url'] ?? ($dm->channel === 'whatsapp' ? app(\App\Services\WhatsAppCloudService::class)->buildDirectLink($dm->recipient_address, $dm->body) : null);
                                 @endphp
-                                <span class="th-badge {{ $cls }}">{{ ucfirst($dm->status) }}</span>
+                                <span class="th-badge {{ $cls }}">{{ $statusLabel }}</span>
                             </td>
                             <td style="font-size:12px;">
                                 @if($dm->failure_reason)
                                     <span style="color:#991B1B;">{{ $dm->failure_reason }}</span>
+                                @elseif($dm->provider === 'whatsapp_direct_app' && $directUrl)
+                                    <a href="{{ $directUrl }}" target="_blank" rel="noopener noreferrer" class="th-btn th-btn-success th-btn-sm" style="height:26px;font-size:11.5px;padding:0 9px;">
+                                        <i data-lucide="external-link" style="width:12px;height:12px;"></i> Open WhatsApp
+                                    </a>
                                 @else
                                     <span class="th-text-muted">{{ $dm->provider }} @if($dm->provider_message_id) · <code>{{ \Illuminate\Support\Str::limit($dm->provider_message_id, 18) }}</code> @endif</span>
                                 @endif
@@ -340,16 +350,25 @@
     </div>
 @endif
 
+@php
+    $waCleanDigits = app(\App\Services\WhatsAppCloudService::class)->normalizePhone($person->whatsapp_number ?: $person->phone_primary ?: '');
+@endphp
+
 <!-- MODAL: Send WhatsApp Test -->
 @perm('communications.manage')
 <div class="th-modal-backdrop" id="modal-wa-test">
     <div class="th-modal">
         <div class="th-modal-header"><h3 class="th-card-title">Send WhatsApp Test Message</h3><button type="button" class="th-btn th-btn-ghost th-btn-sm" data-modal-close>&times;</button></div>
         <div class="th-modal-body">
-            @if(!$waConfig['configured'])
-                <div class="th-alert th-alert-warning"><div>Meta WhatsApp Cloud API is currently <strong>Not Configured</strong>. Configure credentials under <a href="{{ route('settings.index', ['tab' => 'whatsapp']) }}">Settings → WhatsApp API</a> before sending.</div></div>
+            @if($waConfig['is_direct_app'])
+                <div class="th-alert th-alert-success"><div><strong>Direct WhatsApp Mode:</strong> Opens WhatsApp directly on your phone or laptop with this message pre-filled, and logs it in TEAMHUB.</div></div>
+            @elseif(!$waConfig['cloud_configured'])
+                <div class="th-alert th-alert-warning"><div>Meta WhatsApp Cloud API is currently <strong>Not Configured</strong>. Switch to Direct WhatsApp App or enter credentials under <a href="{{ route('settings.index', ['tab' => 'whatsapp']) }}">Settings → WhatsApp</a>.</div></div>
             @endif
-            <form method="POST" action="{{ route('employees.send-whatsapp', $person->id) }}" class="th-stack">
+            <form method="POST" action="{{ route('employees.send-whatsapp', $person->id) }}" class="th-stack"
+                @if($waConfig['is_direct_app'] && strlen($waCleanDigits) >= 10)
+                    onsubmit="var txt=this.querySelector('textarea[name=body]').value; window.open('https://wa.me/{{ $waCleanDigits }}?text=' + encodeURIComponent(txt), '_blank', 'noopener');"
+                @endif>
                 @csrf
                 <input type="hidden" name="is_test" value="1">
                 <input type="hidden" name="idempotency_key" value="{{ \Illuminate\Support\Str::uuid() }}">
@@ -361,13 +380,18 @@
                     <label class="th-label">Test Message (Editable) *</label>
                     <textarea name="body" class="th-textarea" rows="3" required>{{ $waTestDefault }}</textarea>
                 </div>
-                <div class="th-field">
-                    <label class="th-label">Approved Meta Template Name (Optional — for business-initiated messages)</label>
-                    <input type="text" name="template_name" class="th-input" placeholder="Leave blank for plain text or enter e.g. hello_world">
-                </div>
+                @if(!$waConfig['is_direct_app'])
+                    <div class="th-field">
+                        <label class="th-label">Approved Meta Template Name (Optional — for business-initiated messages)</label>
+                        <input type="text" name="template_name" class="th-input" placeholder="Leave blank for plain text or enter e.g. hello_world">
+                    </div>
+                @endif
                 <div class="th-row" style="justify-content:flex-end;">
                     <button type="button" class="th-btn th-btn-secondary" data-modal-close>Cancel</button>
-                    <button type="submit" class="th-btn th-btn-success">Send WhatsApp Test</button>
+                    <button type="submit" class="th-btn th-btn-success">
+                        <i data-lucide="message-circle"></i>
+                        {{ $waConfig['is_direct_app'] ? 'Open & Send in WhatsApp' : 'Send WhatsApp Test' }}
+                    </button>
                 </div>
             </form>
         </div>
@@ -379,14 +403,28 @@
     <div class="th-modal">
         <div class="th-modal-header"><h3 class="th-card-title">Send WhatsApp Message to {{ $person->full_name }}</h3><button type="button" class="th-btn th-btn-ghost th-btn-sm" data-modal-close>&times;</button></div>
         <div class="th-modal-body">
-            <form method="POST" action="{{ route('employees.send-whatsapp', $person->id) }}" class="th-stack">
+            @if($waConfig['is_direct_app'])
+                <div class="th-alert th-alert-success"><div><strong>Direct WhatsApp Mode:</strong> Opens WhatsApp directly on your phone or laptop with your message pre-filled for {{ $person->full_name }}.</div></div>
+            @endif
+            <form method="POST" action="{{ route('employees.send-whatsapp', $person->id) }}" class="th-stack"
+                @if($waConfig['is_direct_app'] && strlen($waCleanDigits) >= 10)
+                    onsubmit="var txt=this.querySelector('textarea[name=body]').value; if(txt.trim()){ window.open('https://wa.me/{{ $waCleanDigits }}?text=' + encodeURIComponent(txt), '_blank', 'noopener'); }"
+                @endif>
                 @csrf
                 <input type="hidden" name="is_test" value="0">
                 <input type="hidden" name="idempotency_key" value="{{ \Illuminate\Support\Str::uuid() }}">
                 <div class="th-field"><label class="th-label">WhatsApp Number</label><input type="text" class="th-input" value="{{ $person->whatsapp_number ?: $person->phone_primary }}" disabled></div>
                 <div class="th-field"><label class="th-label">Message *</label><textarea name="body" class="th-textarea" rows="4" required placeholder="Type your WhatsApp message..."></textarea></div>
-                <div class="th-field"><label class="th-label">Approved Meta Template Name (Optional)</label><input type="text" name="template_name" class="th-input" placeholder="Optional template name"></div>
-                <div class="th-row" style="justify-content:flex-end;"><button type="button" class="th-btn th-btn-secondary" data-modal-close>Cancel</button><button type="submit" class="th-btn th-btn-success">Send WhatsApp</button></div>
+                @if(!$waConfig['is_direct_app'])
+                    <div class="th-field"><label class="th-label">Approved Meta Template Name (Optional)</label><input type="text" name="template_name" class="th-input" placeholder="Optional template name"></div>
+                @endif
+                <div class="th-row" style="justify-content:flex-end;">
+                    <button type="button" class="th-btn th-btn-secondary" data-modal-close>Cancel</button>
+                    <button type="submit" class="th-btn th-btn-success">
+                        <i data-lucide="message-circle"></i>
+                        {{ $waConfig['is_direct_app'] ? 'Open & Send in WhatsApp' : 'Send WhatsApp' }}
+                    </button>
+                </div>
             </form>
         </div>
     </div>

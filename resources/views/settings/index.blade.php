@@ -10,7 +10,7 @@
 @php
     $settingTabs = [
         'integrations' => 'Integration Status',
-        'whatsapp' => 'WhatsApp API',
+        'whatsapp' => 'WhatsApp',
         'sms' => 'SMS Gateway',
         'email' => 'Email (SMTP)',
         'general' => 'General & Security',
@@ -21,6 +21,7 @@
 
     $statusBadge = function (string $state): array {
         return match ($state) {
+            'direct_ready' => ['Ready (Direct App)', 'th-badge-success'],
             'delivery_verified' => ['Delivery test successful', 'th-badge-success'],
             'verified' => ['Connection verified', 'th-badge-success'],
             'failed' => ['Connection failed', 'th-badge-danger'],
@@ -57,20 +58,26 @@
     </div>
 
     <div class="th-grid th-grid-2 th-mb-3">
-        <!-- WhatsApp API Status -->
+        <!-- WhatsApp Status -->
         <div class="th-card">
             <div class="th-card-header">
                 <div>
-                    <h3 class="th-card-title">Meta WhatsApp Cloud API</h3>
-                    <div class="th-card-subtitle">Official Meta Business Platform</div>
+                    <h3 class="th-card-title">WhatsApp Messaging</h3>
+                    <div class="th-card-subtitle">{{ $waConfig['is_direct_app'] ? 'Direct WhatsApp App (Phone / Laptop)' : 'Meta WhatsApp Cloud API' }}</div>
                 </div>
                 <span class="th-badge {{ $waCls }}">{{ $waLabel }}</span>
             </div>
             <div class="th-card-body th-stack">
-                <div class="th-text-muted">
-                    Phone Number ID: <strong>{{ $waConfig['phone_number_id'] ?: 'Not set' }}</strong> ·
-                    Access Token: <strong>{{ $waConfig['has_access_token'] ? 'Stored (Encrypted)' : 'Not set' }}</strong>
-                </div>
+                @if($waConfig['is_direct_app'])
+                    <div class="th-text-muted">
+                        Uses WhatsApp directly on your phone or laptop (<code>wa.me</code>) — <strong>no Meta API setup needed</strong>. Messages are pre-filled and logged in TEAMHUB.
+                    </div>
+                @else
+                    <div class="th-text-muted">
+                        Phone Number ID: <strong>{{ $waConfig['phone_number_id'] ?: 'Not set' }}</strong> ·
+                        Access Token: <strong>{{ $waConfig['has_access_token'] ? 'Stored (Encrypted)' : 'Not set' }}</strong>
+                    </div>
+                @endif
                 <div class="th-row">
                     <a href="{{ route('settings.index', ['tab' => 'whatsapp']) }}" class="th-btn th-btn-secondary th-btn-sm">Configure</a>
                     @perm('integrations.manage')
@@ -162,7 +169,7 @@
         </div>
     </div>
 
-<!-- TAB: WHATSAPP API -->
+<!-- TAB: WHATSAPP -->
 @elseif($tab === 'whatsapp')
     @php [$waLabel, $waCls] = $statusBadge($waConfig['state']); @endphp
     <div class="th-grid th-grid-sidebar th-mt-2" style="align-items:start;">
@@ -170,60 +177,80 @@
             @csrf
             <div class="th-card-header">
                 <div>
-                    <h2 class="th-card-title">Meta WhatsApp Business Cloud API</h2>
-                    <div class="th-card-subtitle">Secrets are encrypted at rest and never displayed back in full after saving.</div>
+                    <h2 class="th-card-title">WhatsApp Sending Method</h2>
+                    <div class="th-card-subtitle">Use WhatsApp directly on your phone or laptop (zero setup), or optionally connect Meta Cloud API later.</div>
                 </div>
                 <span class="th-badge {{ $waCls }}">{{ $waLabel }}</span>
             </div>
             <div class="th-card-body th-stack">
-                <div class="th-form-grid">
-                    <div class="th-field">
-                        <label class="th-label">Meta WhatsApp Business Account ID</label>
-                        <input type="text" name="whatsapp_business_account_id" value="{{ $waConfig['business_account_id'] }}" class="th-input" placeholder="WABA ID">
-                    </div>
-                    <div class="th-field">
-                        <label class="th-label">WhatsApp Phone Number ID *</label>
-                        <input type="text" name="whatsapp_phone_number_id" value="{{ $waConfig['phone_number_id'] }}" class="th-input" placeholder="Phone Number ID">
-                    </div>
-                    <div class="th-field">
-                        <label class="th-label">Permanent Access Token (Encrypted)</label>
-                        <input type="password" name="whatsapp_access_token" class="th-input" autocomplete="new-password" placeholder="{{ $waConfig['has_access_token'] ? '•••••••• (Saved — leave blank to keep)' : 'Paste Meta Graph API token' }}">
-                    </div>
-                    <div class="th-field">
-                        <label class="th-label">Webhook Verification Token (Encrypted)</label>
-                        <input type="password" name="whatsapp_verify_token" class="th-input" autocomplete="new-password" placeholder="{{ $waConfig['has_verify_token'] ? '•••••••• (Saved)' : 'Set webhook verify token' }}">
-                    </div>
-                    <div class="th-field">
-                        <label class="th-label">API Version</label>
-                        <input type="text" name="whatsapp_api_version" value="{{ $waConfig['api_version'] }}" class="th-input">
-                    </div>
-                    <div class="th-field">
-                        <label class="th-label">Daily Recipient Limit</label>
-                        <input type="number" name="whatsapp_daily_limit" value="{{ $waConfig['daily_limit'] }}" class="th-input">
+                <div class="th-field">
+                    <label class="th-label">WhatsApp Mode *</label>
+                    <select name="whatsapp_mode" class="th-select">
+                        <option value="direct_app" {{ $waConfig['mode'] === 'direct_app' ? 'selected' : '' }}>
+                            Direct WhatsApp App (Phone / Laptop — Recommended, No Setup Required)
+                        </option>
+                        <option value="cloud_api" {{ $waConfig['mode'] === 'cloud_api' ? 'selected' : '' }}>
+                            Meta WhatsApp Business Cloud API (Optional Automated Server Sending)
+                        </option>
+                    </select>
+                    <div class="th-help">In <strong>Direct WhatsApp App</strong> mode, clicking Send WhatsApp immediately opens WhatsApp on your phone, desktop app, or WhatsApp Web with the staff number and message pre-filled.</div>
+                </div>
+
+                <div style="border-top:1px solid var(--border-subtle);padding-top:14px;">
+                    <div style="font-size:12.5px;font-weight:700;color:var(--text-secondary);margin-bottom:10px;">Optional: Meta WhatsApp Cloud API Credentials (Only needed if using Cloud API mode)</div>
+                    <div class="th-form-grid">
+                        <div class="th-field">
+                            <label class="th-label">Meta WhatsApp Business Account ID</label>
+                            <input type="text" name="whatsapp_business_account_id" value="{{ $waConfig['business_account_id'] }}" class="th-input" placeholder="WABA ID">
+                        </div>
+                        <div class="th-field">
+                            <label class="th-label">WhatsApp Phone Number ID</label>
+                            <input type="text" name="whatsapp_phone_number_id" value="{{ $waConfig['phone_number_id'] }}" class="th-input" placeholder="Phone Number ID">
+                        </div>
+                        <div class="th-field">
+                            <label class="th-label">Permanent Access Token (Encrypted)</label>
+                            <input type="password" name="whatsapp_access_token" class="th-input" autocomplete="new-password" placeholder="{{ $waConfig['has_access_token'] ? '•••••••• (Saved — leave blank to keep)' : 'Paste Meta Graph API token' }}">
+                        </div>
+                        <div class="th-field">
+                            <label class="th-label">Webhook Verification Token (Encrypted)</label>
+                            <input type="password" name="whatsapp_verify_token" class="th-input" autocomplete="new-password" placeholder="{{ $waConfig['has_verify_token'] ? '•••••••• (Saved)' : 'Set webhook verify token' }}">
+                        </div>
+                        <div class="th-field">
+                            <label class="th-label">API Version</label>
+                            <input type="text" name="whatsapp_api_version" value="{{ $waConfig['api_version'] }}" class="th-input">
+                        </div>
+                        <div class="th-field">
+                            <label class="th-label">Daily Recipient Limit</label>
+                            <input type="number" name="whatsapp_daily_limit" value="{{ $waConfig['daily_limit'] }}" class="th-input">
+                        </div>
                     </div>
                 </div>
 
                 <div style="padding:12px;background:var(--bg-subtle);border:1px solid var(--border-subtle);border-radius:8px;font-size:12.5px;">
-                    <strong>Meta Webhook Callback URL (Delivery Receipts &amp; STOP Opt-Outs):</strong><br>
+                    <strong>Meta Webhook Callback URL (Only for Cloud API Mode):</strong><br>
                     <code>{{ url('/webhooks/whatsapp') }}</code>
                 </div>
 
                 @perm('integrations.manage')
                     <div class="th-row" style="justify-content:flex-end;">
-                        <button type="submit" class="th-btn th-btn-primary">Save WhatsApp Credentials</button>
+                        <button type="submit" class="th-btn th-btn-primary">Save WhatsApp Settings</button>
                     </div>
                 @endperm
             </div>
         </form>
 
         <div class="th-card">
-            <div class="th-card-header"><h3 class="th-card-title">Connection Verification</h3></div>
+            <div class="th-card-header"><h3 class="th-card-title">Status &amp; Test</h3></div>
             <div class="th-card-body th-stack">
-                <p class="th-text-muted" style="margin:0;">Verifies your Phone Number ID and Access Token directly against Meta Graph API.</p>
+                @if($waConfig['is_direct_app'])
+                    <p class="th-text-muted" style="margin:0;">Direct WhatsApp App mode is ready right now. Open any employee in <strong>Staff</strong> and click <strong>Send WhatsApp Test</strong> or <strong>Send WhatsApp Message</strong>.</p>
+                @else
+                    <p class="th-text-muted" style="margin:0;">Verifies your Phone Number ID and Access Token directly against Meta Graph API.</p>
+                @endif
                 @perm('integrations.manage')
                     <form method="POST" action="{{ route('settings.whatsapp.test') }}">
                         @csrf
-                        <button type="submit" class="th-btn th-btn-navy" style="width:100%;">Test WhatsApp Connection</button>
+                        <button type="submit" class="th-btn th-btn-navy" style="width:100%;">Verify WhatsApp Mode</button>
                     </form>
                 @endperm
             </div>

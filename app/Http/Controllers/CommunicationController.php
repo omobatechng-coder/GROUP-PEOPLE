@@ -225,6 +225,13 @@ class CommunicationController extends Controller
         if ($status === 'sent') {
             $summary = $this->dispatchMessage($message, $wa, $sms, $mail);
 
+            if (! empty($summary['direct_wa_ready'])) {
+                return redirect()->route('communications.index', ['tab' => 'direct'])
+                    ->with('success', "WhatsApp broadcast ready for {$summary['direct_wa_ready']} staff member(s). Click \"Open WhatsApp\" next to each recipient below to send directly from WhatsApp on your phone or laptop.")
+                    ->with('whatsapp_direct_url', $summary['first_direct_url'] ?? null)
+                    ->with('whatsapp_direct_name', $summary['first_direct_name'] ?? null);
+            }
+
             return redirect()->route('communications.index')
                 ->with('success', "Message dispatched to {$recipients->count()} recipient(s) — Submitted: {$summary['submitted']}, Failed: {$summary['failed']}. Check Delivery History for exact channel statuses.");
         }
@@ -241,6 +248,13 @@ class CommunicationController extends Controller
         $tenant->authorizeCompany($message->company_id);
 
         $summary = $this->dispatchMessage($message, $wa, $sms, $mail);
+
+        if (! empty($summary['direct_wa_ready'])) {
+            return redirect()->route('communications.index', ['tab' => 'direct'])
+                ->with('success', "Broadcast ready for {$summary['direct_wa_ready']} WhatsApp recipient(s). Click \"Open WhatsApp\" next to each person below to send from your phone or laptop.")
+                ->with('whatsapp_direct_url', $summary['first_direct_url'] ?? null)
+                ->with('whatsapp_direct_name', $summary['first_direct_name'] ?? null);
+        }
 
         return back()->with('success', "Broadcast processed for {$message->total_recipients} recipient(s) — Submitted: {$summary['submitted']}, Failed: {$summary['failed']}. View Delivery History for full provider results.");
     }
@@ -331,9 +345,13 @@ class CommunicationController extends Controller
 
         $channels = $message->channels ?? [];
         $company = $message->company;
+        $waCfg = $wa->config();
         $smsCfg = $sms->config();
         $submitted = 0;
         $failed = 0;
+        $directWaReady = 0;
+        $firstDirectUrl = null;
+        $firstDirectName = null;
 
         foreach ($message->recipients()->with('person')->get() as $rec) {
             $person = $rec->person;
@@ -346,6 +364,35 @@ class CommunicationController extends Controller
                 $phone = $person->whatsapp_number ?: $person->phone_primary;
                 if (! $person->whatsapp_opt_in || empty($phone)) {
                     $rec->whatsapp_status = 'opted_out';
+                } elseif ($waCfg['is_direct_app']) {
+                    $body = $message->subject."\n\n".$message->body_text;
+                    $waUrl = $wa->buildDirectLink($phone, $body);
+                    if ($waUrl) {
+                        $rec->whatsapp_status = 'ready';
+                        DirectMessage::create([
+                            'person_id' => $person->id,
+                            'company_id' => $rec->company_id,
+                            'message_id' => $message->id,
+                            'sent_by' => auth()->id(),
+                            'channel' => 'whatsapp',
+                            'is_test' => false,
+                            'recipient_address' => $phone,
+                            'body' => $body,
+                            'provider' => 'whatsapp_direct_app',
+                            'provider_response' => ['direct_url' => $waUrl],
+                            'status' => 'ready',
+                            'submitted_at' => now(),
+                        ]);
+                        $directWaReady++;
+                        if (! $firstDirectUrl) {
+                            $firstDirectUrl = $waUrl;
+                            $firstDirectName = $person->full_name;
+                        }
+                    } else {
+                        $rec->whatsapp_status = 'failed';
+                        $rec->delivery_error = 'Invalid WhatsApp phone number format.';
+                        $failed++;
+                    }
                 } else {
                     $body = $message->subject."\n\n".$message->body_text;
                     $res = $wa->sendTextOrTemplate($phone, $body, null, [], $company?->whatsapp_phone_number_id);
@@ -430,15 +477,21 @@ class CommunicationController extends Controller
             $rec->save();
         }
 
-        if ($submitted === 0 && $failed > 0) {
+        if ($submitted === 0 && $directWaReady === 0 && $failed > 0) {
             $message->update(['status' => 'failed']);
-        } elseif ($failed > 0 && $submitted > 0) {
+        } elseif ($failed > 0 && ($submitted > 0 || $directWaReady > 0)) {
             $message->update(['status' => 'partially_failed']);
         }
 
-        AuditService::log('message.dispatched', "Dispatched broadcast \"{$message->subject}\" — Submitted: {$submitted}, Failed: {$failed}", $message, $message->company_id);
+        AuditService::log('message.dispatched', "Dispatched broadcast \"{$message->subject}\" — Submitted: {$submitted}, Direct WhatsApp ready: {$directWaReady}, Failed: {$failed}", $message, $message->company_id);
 
-        return ['submitted' => $submitted, 'failed' => $failed];
+        return [
+            'submitted' => $submitted,
+            'failed' => $failed,
+            'direct_wa_ready' => $directWaReady,
+            'first_direct_url' => $firstDirectUrl,
+            'first_direct_name' => $firstDirectName,
+        ];
     }
 
     private function resolveRecipients(string $type, ?int $companyId, ?int $deptId, array $personIds, TenantContext $tenant)

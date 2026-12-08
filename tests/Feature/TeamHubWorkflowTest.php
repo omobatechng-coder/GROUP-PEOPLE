@@ -225,18 +225,21 @@ class TeamHubWorkflowTest extends TestCase
         $sti = Company::where('code', 'STI')->firstOrFail();
         $person = $this->createGenuineStaff($sti);
 
-        // 1. Unconfigured WhatsApp & SMS must fail honestly (never simulated!)
+        // 1. Default Direct WhatsApp App mode works out of the box (opens wa.me on phone/laptop & logs honestly)
         $this->actingAs($owner)->withSession($session)
             ->post(route('employees.send-whatsapp', $person->id), [
                 'body' => 'Hello Chinedu Okafor, this is a test message from TEAMHUB.',
                 'is_test' => 1,
-                'idempotency_key' => 'wa-unconf-1',
-            ])->assertRedirect();
+                'idempotency_key' => 'wa-direct-1',
+            ])
+            ->assertRedirect()
+            ->assertSessionHas('whatsapp_direct_url', fn ($url) => str_starts_with($url, 'https://wa.me/2348031234567?text='));
 
-        $waFail = DirectMessage::where('idempotency_key', 'wa-unconf-1')->firstOrFail();
-        $this->assertSame('failed', $waFail->status);
-        $this->assertNotEmpty($waFail->failure_reason);
+        $waDirect = DirectMessage::where('idempotency_key', 'wa-direct-1')->firstOrFail();
+        $this->assertSame('opened', $waDirect->status);
+        $this->assertSame('whatsapp_direct_app', $waDirect->provider);
 
+        // Unconfigured SMS still fails honestly (never simulated!)
         $this->actingAs($owner)->withSession($session)
             ->post(route('employees.send-sms', $person->id), [
                 'body' => 'Hello Chinedu Okafor, this is a test SMS from TEAMHUB.',
@@ -248,9 +251,10 @@ class TeamHubWorkflowTest extends TestCase
         $this->assertSame('failed', $smsFail->status);
         $this->assertNotEmpty($smsFail->failure_reason);
 
-        // 2. Configure Meta WhatsApp & Termii SMS credentials via Settings (encrypted at rest)
+        // 2. Switching to Meta Cloud API without credentials fails honestly; configuring Meta & Termii works
         $this->actingAs($owner)->withSession($session)
             ->post(route('settings.whatsapp'), [
+                'whatsapp_mode' => 'cloud_api',
                 'whatsapp_business_account_id' => '100200300400',
                 'whatsapp_phone_number_id' => '555666777888',
                 'whatsapp_access_token' => 'EAAG-test-token-value',
@@ -406,10 +410,11 @@ class TeamHubWorkflowTest extends TestCase
 
         $this->actingAs($owner)->withSession($session)
             ->post(route('celebrations.dispatch', $pending->id))
-            ->assertRedirect();
+            ->assertRedirect()
+            ->assertSessionHas('whatsapp_direct_url');
 
         $pending->refresh();
-        $this->assertSame('failed', $pending->whatsapp_status);
+        $this->assertSame('ready', $pending->whatsapp_status);
         $this->assertSame('failed', $pending->email_status);
     }
 

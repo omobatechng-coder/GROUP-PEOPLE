@@ -100,10 +100,17 @@ class BirthdayService
 
         $log = $celebration->delivery_log ?? [];
 
+        $waCfg = $wa->config();
+        $waDirectUrl = null;
+
         // WhatsApp delivery check
         if (! $person->whatsapp_opt_in || empty($person->whatsapp_number)) {
             $celebration->whatsapp_status = 'opted_out';
             $log[] = ['at' => now()->toIso8601String(), 'channel' => 'whatsapp', 'status' => 'opted_out', 'detail' => 'Recipient has not opted in or has no WhatsApp number.'];
+        } elseif ($waCfg['is_direct_app']) {
+            $waDirectUrl = $wa->buildDirectLink($person->whatsapp_number, $celebration->message_body);
+            $celebration->whatsapp_status = $waDirectUrl ? 'ready' : 'failed';
+            $log[] = ['at' => now()->toIso8601String(), 'channel' => 'whatsapp', 'status' => $celebration->whatsapp_status, 'detail' => $waDirectUrl ? 'Ready to open directly in WhatsApp on your phone or laptop.' : 'Invalid WhatsApp phone number.'];
         } else {
             $waRes = $wa->sendTextOrTemplate(
                 $person->whatsapp_number,
@@ -152,6 +159,7 @@ class BirthdayService
         return [
             'ok' => true,
             'whatsapp_status' => $celebration->whatsapp_status,
+            'whatsapp_direct_url' => $waDirectUrl,
             'email_status' => $celebration->email_status,
         ];
     }

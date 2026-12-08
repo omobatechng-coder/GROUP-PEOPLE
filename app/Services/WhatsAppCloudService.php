@@ -11,6 +11,11 @@ class WhatsAppCloudService
 {
     public function config(): array
     {
+        $mode = SystemSetting::getValue('whatsapp_mode', config('teamhub.whatsapp.mode', 'direct_app'));
+        if (! in_array($mode, ['direct_app', 'cloud_api'], true)) {
+            $mode = 'direct_app';
+        }
+
         $wabaId = SystemSetting::getValue('whatsapp_business_account_id', config('teamhub.whatsapp.business_account_id'));
         $phoneId = SystemSetting::getValue('whatsapp_phone_number_id', config('teamhub.whatsapp.phone_number_id'));
         $token = SystemSetting::getValue('whatsapp_access_token', config('teamhub.whatsapp.access_token'));
@@ -25,7 +30,9 @@ class WhatsAppCloudService
         $hasToken = ! empty($token);
         $hasAny = $hasPhone || $hasToken || ! empty($wabaId);
 
-        if (! $hasAny) {
+        if ($mode === 'direct_app') {
+            $state = 'direct_ready';
+        } elseif (! $hasAny) {
             $state = 'not_configured';
         } elseif (! $hasPhone || ! $hasToken) {
             $state = 'incomplete';
@@ -40,6 +47,8 @@ class WhatsAppCloudService
         }
 
         return [
+            'mode' => $mode,
+            'is_direct_app' => $mode === 'direct_app',
             'business_account_id' => $wabaId,
             'phone_number_id' => $phoneId,
             'access_token' => $token,
@@ -48,20 +57,43 @@ class WhatsAppCloudService
             'has_verify_token' => ! empty($verifyToken),
             'api_version' => $version,
             'daily_limit' => $dailyLimit,
-            'configured' => $hasPhone && $hasToken,
+            'configured' => $mode === 'direct_app' || ($hasPhone && $hasToken),
+            'cloud_configured' => $hasPhone && $hasToken,
             'state' => $state,
             'last_test_at' => $lastTestAt,
         ];
     }
 
     /**
-     * Verifies connection directly against Meta Graph API.
-     * NEVER simulates a successful connection when credentials are absent or invalid.
+     * Builds an official WhatsApp Click-to-Chat URL (https://wa.me/{phone}?text=...)
+     * that opens directly in WhatsApp on the user's phone, WhatsApp Desktop, or WhatsApp Web.
+     */
+    public function buildDirectLink(string $phone, string $message): ?string
+    {
+        $cleanPhone = $this->normalizePhone($phone);
+        if (strlen($cleanPhone) < 10) {
+            return null;
+        }
+
+        return 'https://wa.me/'.$cleanPhone.'?text='.rawurlencode($message);
+    }
+
+    /**
+     * Verifies connection directly against Meta Graph API (or confirms Direct WhatsApp App mode).
+     * NEVER simulates a Meta Cloud API connection when credentials are absent or invalid.
      */
     public function testConnection(): array
     {
         $cfg = $this->config();
-        if (! $cfg['configured']) {
+        if ($cfg['is_direct_app']) {
+            return [
+                'ok' => true,
+                'status' => 'direct_ready',
+                'message' => 'Direct WhatsApp App mode is active. Clicking Send WhatsApp opens WhatsApp directly on your phone or laptop with your message pre-filled — no Meta API setup required.',
+            ];
+        }
+
+        if (! $cfg['cloud_configured']) {
             return [
                 'ok' => false,
                 'status' => 'not_configured',
@@ -272,7 +304,7 @@ class WhatsAppCloudService
         return ['processed' => $processed, 'status_updates' => $statusUpdates, 'opt_outs' => $optOuts];
     }
 
-    private function normalizePhone(string $raw): string
+    public function normalizePhone(string $raw): string
     {
         $digits = preg_replace('/[^\d]/', '', $raw);
         if (str_starts_with($digits, '0') && strlen($digits) === 11) {

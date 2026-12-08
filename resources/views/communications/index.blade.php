@@ -81,17 +81,27 @@
                             <td>
                                 @php
                                     $dCls = match($dm->status) {
-                                        'delivered', 'read' => 'th-badge-success',
-                                        'submitted', 'sent' => 'th-badge-info',
+                                        'delivered', 'read', 'opened' => 'th-badge-success',
+                                        'submitted', 'sent', 'ready' => 'th-badge-info',
                                         'failed' => 'th-badge-danger',
                                         default => 'th-badge-warning',
                                     };
+                                    $dLabel = match($dm->status) {
+                                        'opened' => 'Opened in WhatsApp',
+                                        'ready' => 'Ready in WhatsApp',
+                                        default => ucfirst($dm->status),
+                                    };
+                                    $waUrl = $dm->provider_response['direct_url'] ?? ($dm->channel === 'whatsapp' ? app(\App\Services\WhatsAppCloudService::class)->buildDirectLink($dm->recipient_address, $dm->body) : null);
                                 @endphp
-                                <span class="th-badge {{ $dCls }}">{{ ucfirst($dm->status) }}</span>
+                                <span class="th-badge {{ $dCls }}">{{ $dLabel }}</span>
                             </td>
                             <td style="font-size:12px;">
                                 @if($dm->failure_reason)
                                     <span style="color:#991B1B;">{{ $dm->failure_reason }}</span>
+                                @elseif($dm->provider === 'whatsapp_direct_app' && $waUrl)
+                                    <a href="{{ $waUrl }}" target="_blank" rel="noopener noreferrer" class="th-btn th-btn-success th-btn-sm" style="height:26px;font-size:11.5px;padding:0 9px;">
+                                        <i data-lucide="message-circle" style="width:12px;height:12px;"></i> Open WhatsApp
+                                    </a>
                                 @else
                                     <span class="th-text-muted">{{ $dm->provider_message_id ? \Illuminate\Support\Str::limit($dm->provider_message_id, 22) : ($dm->provider ?? '—') }}</span>
                                 @endif

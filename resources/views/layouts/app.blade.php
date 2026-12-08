@@ -190,7 +190,12 @@
             @if(session('success'))
                 <div class="th-alert th-alert-success" role="status">
                     <i data-lucide="check-circle-2" style="width:18px;height:18px;flex-shrink:0;"></i>
-                    <div>{{ session('success') }}</div>
+                    <div style="flex:1;">{{ session('success') }}</div>
+                    @if(session('whatsapp_direct_url'))
+                        <a href="{{ session('whatsapp_direct_url') }}" target="_blank" rel="noopener noreferrer" class="th-btn th-btn-success th-btn-sm" style="flex-shrink:0;">
+                            <i data-lucide="message-circle"></i> Open WhatsApp{{ session('whatsapp_direct_name') ? ' (' . session('whatsapp_direct_name') . ')' : '' }}
+                        </a>
+                    @endif
                 </div>
             @endif
 
