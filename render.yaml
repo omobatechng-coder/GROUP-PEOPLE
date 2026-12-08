@@ -9,12 +9,14 @@ services:
       - key: APP_NAME
         value: TEAMHUB
       - key: APP_ENV
-        value: staging
+        value: production
       - key: APP_DEBUG
         value: "false"
       - key: APP_TIMEZONE
         value: Africa/Lagos
       - key: APP_KEY
+        generateValue: true
+      - key: TEAMHUB_SETUP_SECRET
         generateValue: true
       - key: DB_CONNECTION
         value: sqlite
@@ -30,5 +32,3 @@ services:
         value: database
       - key: FILESYSTEM_DISK
         value: local
-      - key: TEAMHUB_DEMO_MODE
-        value: "true"

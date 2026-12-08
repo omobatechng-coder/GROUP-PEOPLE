@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\DirectMessage;
 use App\Models\Person;
 use App\Models\SystemSetting;
 use Illuminate\Support\Facades\Http;
@@ -16,15 +17,40 @@ class WhatsAppCloudService
         $verifyToken = SystemSetting::getValue('whatsapp_verify_token', config('teamhub.whatsapp.verify_token'));
         $version = SystemSetting::getValue('whatsapp_api_version', config('teamhub.whatsapp.api_version', 'v21.0'));
         $dailyLimit = (int) SystemSetting::getValue('whatsapp_daily_limit', config('teamhub.whatsapp.daily_limit', 250));
+        $lastTestOk = SystemSetting::getValue('whatsapp_last_test_ok');
+        $lastTestAt = SystemSetting::getValue('whatsapp_last_test_at');
+        $lastDeliveryOk = DirectMessage::where('channel', 'whatsapp')->whereIn('status', ['delivered', 'read', 'sent'])->exists();
+
+        $hasPhone = ! empty($phoneId);
+        $hasToken = ! empty($token);
+        $hasAny = $hasPhone || $hasToken || ! empty($wabaId);
+
+        if (! $hasAny) {
+            $state = 'not_configured';
+        } elseif (! $hasPhone || ! $hasToken) {
+            $state = 'incomplete';
+        } elseif ($lastDeliveryOk) {
+            $state = 'delivery_verified';
+        } elseif ($lastTestOk === '1') {
+            $state = 'verified';
+        } elseif ($lastTestOk === '0') {
+            $state = 'failed';
+        } else {
+            $state = 'configured_untested';
+        }
 
         return [
             'business_account_id' => $wabaId,
             'phone_number_id' => $phoneId,
             'access_token' => $token,
+            'has_access_token' => $hasToken,
             'verify_token' => $verifyToken,
+            'has_verify_token' => ! empty($verifyToken),
             'api_version' => $version,
             'daily_limit' => $dailyLimit,
-            'configured' => ! empty($phoneId) && ! empty($token),
+            'configured' => $hasPhone && $hasToken,
+            'state' => $state,
+            'last_test_at' => $lastTestAt,
         ];
     }
 
@@ -39,7 +65,7 @@ class WhatsAppCloudService
             return [
                 'ok' => false,
                 'status' => 'not_configured',
-                'message' => 'Meta WhatsApp Cloud API credentials (Phone Number ID & Access Token) are not configured.',
+                'message' => 'Meta WhatsApp Cloud API credentials (Phone Number ID and Access Token) are not configured.',
             ];
         }
 
@@ -50,13 +76,22 @@ class WhatsAppCloudService
                 ->get($url, ['fields' => 'verified_name,display_phone_number,quality_rating']);
 
             if ($response->successful()) {
+                SystemSetting::setValue('whatsapp', 'whatsapp_last_test_ok', '1', false, auth()->id());
+                SystemSetting::setValue('whatsapp', 'whatsapp_last_test_at', now()->toIso8601String(), false, auth()->id());
+
+                $verifiedName = $response->json('verified_name') ?? 'Verified Number';
+                $displayNum = $response->json('display_phone_number') ?? $cfg['phone_number_id'];
+
                 return [
                     'ok' => true,
                     'status' => 'connected',
-                    'message' => 'Verified connection to Meta WhatsApp Cloud API.',
+                    'message' => "Connection verified with Meta WhatsApp Cloud API ({$verifiedName} · {$displayNum}).",
                     'data' => $response->json(),
                 ];
             }
+
+            SystemSetting::setValue('whatsapp', 'whatsapp_last_test_ok', '0', false, auth()->id());
+            SystemSetting::setValue('whatsapp', 'whatsapp_last_test_at', now()->toIso8601String(), false, auth()->id());
 
             return [
                 'ok' => false,
@@ -64,6 +99,9 @@ class WhatsAppCloudService
                 'message' => $response->json('error.message') ?? ('HTTP '.$response->status().' from Meta Graph API'),
             ];
         } catch (\Throwable $e) {
+            SystemSetting::setValue('whatsapp', 'whatsapp_last_test_ok', '0', false, auth()->id());
+            SystemSetting::setValue('whatsapp', 'whatsapp_last_test_at', now()->toIso8601String(), false, auth()->id());
+
             return [
                 'ok' => false,
                 'status' => 'unreachable',
@@ -73,8 +111,9 @@ class WhatsAppCloudService
     }
 
     /**
-     * Dispatches a WhatsApp message using Meta Cloud API.
-     * Respects employee opt-in / STOP opt-out and never simulates delivery.
+     * Submits a WhatsApp message using Meta Cloud API.
+     * IMPORTANT: API acceptance returns status = 'submitted' (NOT 'delivered').
+     * Real delivery/read/failed updates arrive asynchronously via Meta webhook callbacks.
      */
     public function sendTextOrTemplate(
         string $recipientPhone,
@@ -89,12 +128,12 @@ class WhatsAppCloudService
         if (empty($phoneId) || empty($cfg['access_token'])) {
             return [
                 'ok' => false,
-                'status' => 'not_configured',
-                'error' => 'Meta WhatsApp Business API credentials are not configured. No message was sent.',
+                'status' => 'failed',
+                'error' => 'Meta WhatsApp Cloud API is not configured. Configure Phone Number ID and Access Token under Settings.',
             ];
         }
 
-        $cleanPhone = preg_replace('/[^\d]/', '', $recipientPhone);
+        $cleanPhone = $this->normalizePhone($recipientPhone);
         if (strlen($cleanPhone) < 10) {
             return [
                 'ok' => false,
@@ -137,8 +176,8 @@ class WhatsAppCloudService
             if ($response->successful()) {
                 return [
                     'ok' => true,
-                    'status' => 'sent',
-                    'message_id' => $response->json('messages.0.id'),
+                    'status' => 'submitted', // Honest status: accepted by Meta API, awaiting webhook delivery receipt
+                    'provider_message_id' => $response->json('messages.0.id'),
                     'response' => $response->json(),
                 ];
             }
@@ -147,6 +186,7 @@ class WhatsAppCloudService
                 'ok' => false,
                 'status' => 'failed',
                 'error' => $response->json('error.message') ?? ('Meta API returned HTTP '.$response->status()),
+                'response' => $response->json(),
             ];
         } catch (\Throwable $e) {
             return [
@@ -158,17 +198,53 @@ class WhatsAppCloudService
     }
 
     /**
-     * Handles incoming Meta WhatsApp webhook messages (including STOP opt-out compliance).
+     * Handles incoming Meta WhatsApp webhook callbacks:
+     * 1. Delivery status receipts (sent, delivered, read, failed + error reason)
+     * 2. Inbound STOP opt-out messages for NDPA / Meta compliance
      */
     public function handleInboundWebhook(array $payload): array
     {
         $processed = 0;
+        $statusUpdates = 0;
         $optOuts = 0;
 
         foreach ($payload['entry'] ?? [] as $entry) {
             foreach ($entry['changes'] ?? [] as $change) {
-                $messages = $change['value']['messages'] ?? [];
-                foreach ($messages as $msg) {
+                $value = $change['value'] ?? [];
+
+                // 1. Real delivery status webhooks from Meta
+                foreach ($value['statuses'] ?? [] as $st) {
+                    $wamid = $st['id'] ?? null;
+                    $state = strtolower((string) ($st['status'] ?? ''));
+                    if (! $wamid) {
+                        continue;
+                    }
+
+                    $dm = DirectMessage::where('channel', 'whatsapp')->where('provider_message_id', $wamid)->first();
+                    if (! $dm) {
+                        continue;
+                    }
+
+                    $statusUpdates++;
+                    if ($state === 'sent') {
+                        $dm->update(['status' => 'sent', 'sent_at' => now()]);
+                    } elseif ($state === 'delivered') {
+                        $dm->update(['status' => 'delivered', 'delivered_at' => now(), 'failure_reason' => null]);
+                    } elseif ($state === 'read') {
+                        $dm->update(['status' => 'read', 'read_at' => now(), 'delivered_at' => $dm->delivered_at ?? now()]);
+                    } elseif ($state === 'failed') {
+                        $errTitle = $st['errors'][0]['title'] ?? $st['errors'][0]['message'] ?? 'Meta reported delivery failure.';
+                        $errDetail = $st['errors'][0]['error_data']['details'] ?? null;
+                        $dm->update([
+                            'status' => 'failed',
+                            'failed_at' => now(),
+                            'failure_reason' => trim($errTitle.($errDetail ? " ({$errDetail})" : '')),
+                        ]);
+                    }
+                }
+
+                // 2. Inbound STOP opt-out messages
+                foreach ($value['messages'] ?? [] as $msg) {
                     $processed++;
                     $from = preg_replace('/[^\d]/', '', (string) ($msg['from'] ?? ''));
                     $body = strtoupper(trim((string) ($msg['text']['body'] ?? '')));
@@ -193,6 +269,16 @@ class WhatsAppCloudService
             }
         }
 
-        return ['processed' => $processed, 'opt_outs' => $optOuts];
+        return ['processed' => $processed, 'status_updates' => $statusUpdates, 'opt_outs' => $optOuts];
+    }
+
+    private function normalizePhone(string $raw): string
+    {
+        $digits = preg_replace('/[^\d]/', '', $raw);
+        if (str_starts_with($digits, '0') && strlen($digits) === 11) {
+            return '234'.substr($digits, 1);
+        }
+
+        return $digits;
     }
 }

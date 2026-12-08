@@ -13,6 +13,7 @@ use App\Models\WhatsappTemplate;
 use App\Services\AuditService;
 use App\Services\BackupService;
 use App\Services\RetentionService;
+use App\Services\Sms\SmsManager;
 use App\Services\TenantContext;
 use App\Services\TransactionalEmailService;
 use App\Services\WhatsAppCloudService;
@@ -21,6 +22,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -30,15 +32,27 @@ class SettingsController extends Controller
         Request $request,
         TenantContext $tenant,
         WhatsAppCloudService $wa,
+        SmsManager $sms,
         TransactionalEmailService $mail
     ): View {
-        $user = auth()->user();
-        $tab = $request->input('tab', 'general');
+        $tab = $request->input('tab', 'integrations');
 
         $waConfig = $wa->config();
+        $smsConfig = $sms->config();
+        $smsProviders = $sms->providers();
         $mailConfig = $mail->config();
         $waTemplates = WhatsappTemplate::with('company')->orderBy('name')->get();
         $companies = $tenant->accessibleCompanies();
+
+        // Live honest database health check
+        $dbHealth = ['ok' => false, 'driver' => config('database.default'), 'message' => ''];
+        try {
+            DB::select('SELECT 1');
+            $dbHealth['ok'] = true;
+            $dbHealth['message'] = 'Connected ('.strtoupper((string) config('database.default')).')';
+        } catch (\Throwable $e) {
+            $dbHealth['message'] = $e->getMessage();
+        }
 
         if (RetentionPolicy::count() === 0) {
             RetentionService::seedDefaults();
@@ -63,9 +77,10 @@ class SettingsController extends Controller
 
         $backups = BackupLog::with('creator')->latest('created_at')->limit(20)->get();
 
-        $people = Person::whereHas('employments', function ($q) use ($companies) {
-            $q->whereIn('company_id', $companies->pluck('id'));
-        })->orderBy('first_name')->get();
+        $people = Person::where('is_anonymized', false)
+            ->whereHas('employments', fn ($q) => $q->whereIn('company_id', $companies->pluck('id')))
+            ->orderBy('first_name')
+            ->get();
 
         $settings = [
             'portal_name' => SystemSetting::getValue('portal_name', 'TEAMHUB'),
@@ -81,7 +96,10 @@ class SettingsController extends Controller
 
         return view('settings.index', compact(
             'tab',
+            'dbHealth',
             'waConfig',
+            'smsConfig',
+            'smsProviders',
             'mailConfig',
             'waTemplates',
             'companies',
@@ -117,13 +135,13 @@ class SettingsController extends Controller
         SystemSetting::setValue('compliance', 'dpo_name', $data['dpo_name'], false, $uid);
         SystemSetting::setValue('compliance', 'dpo_email', $data['dpo_email'], false, $uid);
         SystemSetting::setValue('compliance', 'dpo_phone', $data['dpo_phone'] ?? '', false, $uid);
-        SystemSetting::setValue('automation', 'birthday_require_approval', '1', false, $uid); // Always enforced
+        SystemSetting::setValue('automation', 'birthday_require_approval', '1', false, $uid);
         SystemSetting::setValue('automation', 'birthday_draft_days_ahead', (string) $data['birthday_draft_days_ahead'], false, $uid);
         SystemSetting::setValue('automation', 'birthday_send_time', $data['birthday_send_time'], false, $uid);
 
-        AuditService::log('settings.updated', 'Updated general branding, NDPA compliance, and birthday automation settings');
+        AuditService::log('settings.updated', 'Updated general branding, compliance, and birthday settings');
 
-        return redirect()->route('settings.index', ['tab' => 'general'])->with('success', 'System settings saved.');
+        return redirect()->route('settings.index', ['tab' => 'general'])->with('success', 'General settings saved.');
     }
 
     public function saveWhatsApp(Request $request, TenantContext $tenant): RedirectResponse
@@ -151,9 +169,9 @@ class SettingsController extends Controller
         SystemSetting::setValue('whatsapp', 'whatsapp_api_version', $data['whatsapp_api_version'], false, $uid);
         SystemSetting::setValue('whatsapp', 'whatsapp_daily_limit', (string) $data['whatsapp_daily_limit'], false, $uid);
 
-        AuditService::log('integration.whatsapp_updated', 'Updated Meta WhatsApp Cloud API configuration (tokens encrypted at rest)');
+        AuditService::log('integration.whatsapp_updated', 'Updated Meta WhatsApp Cloud API settings (access token encrypted at rest)');
 
-        return redirect()->route('settings.index', ['tab' => 'whatsapp'])->with('success', 'Meta WhatsApp configuration saved securely.');
+        return redirect()->route('settings.index', ['tab' => 'whatsapp'])->with('success', 'WhatsApp Cloud API credentials saved securely (tokens encrypted and never displayed in full).');
     }
 
     public function testWhatsApp(TenantContext $tenant, WhatsAppCloudService $wa): RedirectResponse
@@ -162,11 +180,52 @@ class SettingsController extends Controller
         $result = $wa->testConnection();
         AuditService::log('integration.whatsapp_test', 'Meta WhatsApp API connection test: '.$result['status'].' — '.$result['message']);
 
+        $returnTab = request()->input('return_tab', 'whatsapp');
         if ($result['ok']) {
-            return redirect()->route('settings.index', ['tab' => 'whatsapp'])->with('success', $result['message']);
+            return redirect()->route('settings.index', ['tab' => $returnTab])->with('success', $result['message']);
         }
 
-        return redirect()->route('settings.index', ['tab' => 'whatsapp'])->withErrors(['whatsapp' => $result['message']]);
+        return redirect()->route('settings.index', ['tab' => $returnTab])->withErrors(['whatsapp' => $result['message']]);
+    }
+
+    public function saveSms(Request $request, TenantContext $tenant): RedirectResponse
+    {
+        $tenant->authorizePermission('integrations.manage');
+
+        $data = $request->validate([
+            'sms_provider' => ['required', 'in:termii,custom_http'],
+            'sms_api_key' => ['nullable', 'string', 'max:400'],
+            'sms_sender_id' => ['nullable', 'string', 'max:32'],
+            'sms_endpoint' => ['nullable', 'url', 'max:240'],
+            'sms_termii_channel' => ['nullable', 'in:generic,dnd,whatsapp'],
+        ]);
+
+        $uid = auth()->id();
+        SystemSetting::setValue('sms', 'sms_provider', $data['sms_provider'], false, $uid);
+        if (! empty($data['sms_api_key'])) {
+            SystemSetting::setValue('sms', 'sms_api_key', $data['sms_api_key'], true, $uid);
+        }
+        SystemSetting::setValue('sms', 'sms_sender_id', $data['sms_sender_id'] ?? '', false, $uid);
+        SystemSetting::setValue('sms', 'sms_endpoint', $data['sms_endpoint'] ?? 'https://v3.api.termii.com', false, $uid);
+        SystemSetting::setValue('sms', 'sms_termii_channel', $data['sms_termii_channel'] ?? 'generic', false, $uid);
+
+        AuditService::log('integration.sms_updated', "Updated SMS provider configuration ({$data['sms_provider']}; API key encrypted at rest)");
+
+        return redirect()->route('settings.index', ['tab' => 'sms'])->with('success', 'SMS provider settings saved securely.');
+    }
+
+    public function testSms(TenantContext $tenant, SmsManager $sms): RedirectResponse
+    {
+        $tenant->authorizePermission('integrations.manage');
+        $result = $sms->testConnection();
+        AuditService::log('integration.sms_test', 'SMS provider connection test: '.$result['status'].' — '.$result['message']);
+
+        $returnTab = request()->input('return_tab', 'sms');
+        if ($result['ok']) {
+            return redirect()->route('settings.index', ['tab' => $returnTab])->with('success', $result['message']);
+        }
+
+        return redirect()->route('settings.index', ['tab' => $returnTab])->withErrors(['sms' => $result['message']]);
     }
 
     public function saveEmail(Request $request, TenantContext $tenant): RedirectResponse
@@ -194,7 +253,7 @@ class SettingsController extends Controller
         SystemSetting::setValue('email', 'mail_from_address', $data['mail_from_address'], false, $uid);
         SystemSetting::setValue('email', 'mail_from_name', $data['mail_from_name'], false, $uid);
 
-        AuditService::log('integration.email_updated', 'Updated Transactional Email SMTP configuration (password encrypted at rest)');
+        AuditService::log('integration.email_updated', 'Updated SMTP email configuration (password encrypted at rest)');
 
         return redirect()->route('settings.index', ['tab' => 'email'])->with('success', 'Transactional email configuration saved securely.');
     }
@@ -205,11 +264,12 @@ class SettingsController extends Controller
         $result = $mail->testConnection();
         AuditService::log('integration.email_test', 'SMTP connection test: '.$result['status'].' — '.$result['message']);
 
+        $returnTab = request()->input('return_tab', 'email');
         if ($result['ok']) {
-            return redirect()->route('settings.index', ['tab' => 'email'])->with('success', $result['message']);
+            return redirect()->route('settings.index', ['tab' => $returnTab])->with('success', $result['message']);
         }
 
-        return redirect()->route('settings.index', ['tab' => 'email'])->withErrors(['email' => $result['message']]);
+        return redirect()->route('settings.index', ['tab' => $returnTab])->withErrors(['email' => $result['message']]);
     }
 
     public function updateRetentionPolicy(Request $request, RetentionPolicy $policy, TenantContext $tenant): RedirectResponse
@@ -221,7 +281,6 @@ class SettingsController extends Controller
             'blocks_erasure_during_period' => ['nullable', 'boolean'],
         ]);
 
-        // Prevent lowering statutory Section 75 Labour Act employment/wage register below 3 years (1095 days)
         if ($policy->category_key === 'employment_wage_records' && (int) $data['retention_days'] < 1095) {
             return back()->withErrors(['retention' => 'Nigeria Labour Act Section 75 requires at least 1,095 days (3 years) retention for statutory employment & wage registers.']);
         }
@@ -252,7 +311,6 @@ class SettingsController extends Controller
         $status = 'pending';
         $retentionNote = null;
 
-        // Evaluate category-specific retention (Labour Act s. 75 vs NDPA storage limitation)
         if ($data['request_type'] === 'erasure') {
             $eval = $retention->evaluateErasure($person, $category);
             $retentionNote = $eval['summary'];
@@ -260,8 +318,6 @@ class SettingsController extends Controller
                 $status = 'blocked_retention';
             } elseif ($eval['status'] === 'partial_erasure_available') {
                 $status = 'in_review';
-            } else {
-                $status = 'pending';
             }
         }
 
@@ -275,7 +331,7 @@ class SettingsController extends Controller
             'retention_check_notes' => $retentionNote,
         ]);
 
-        AuditService::log('ndpa.dsr_created', "Logged NDPA Data Subject Request ({$dsr->request_type} / {$category}) for {$person->full_name} [status: {$status}]", $dsr, $companyId);
+        AuditService::log('ndpa.dsr_created', "Logged NDPA DSR ({$dsr->request_type} / {$category}) for {$person->full_name} [status: {$status}]", $dsr, $companyId);
 
         return redirect()->route('settings.index', ['tab' => 'compliance'])
             ->with('success', $retentionNote ?: 'NDPA Data Subject Request logged for review.');
@@ -311,7 +367,7 @@ class SettingsController extends Controller
 
         AuditService::log('ndpa.dsr_updated', "Updated DSR #{$dsr->id} ({$dsr->record_category}) to {$data['status']}", $dsr, $dsr->company_id);
 
-        return redirect()->route('settings.index', ['tab' => 'compliance'])->with('success', 'Data Subject Request processed under category-specific retention rules.');
+        return redirect()->route('settings.index', ['tab' => 'compliance'])->with('success', 'Data Subject Request processed.');
     }
 
     public function storeBreach(Request $request, TenantContext $tenant): RedirectResponse
@@ -334,7 +390,7 @@ class SettingsController extends Controller
             'title' => $data['title'],
             'severity' => $data['severity'],
             'discovered_at' => $discovered,
-            'ndpc_deadline_at' => $discovered->copy()->addHours(72), // Statutory 72-hour NDPC reporting clock!
+            'ndpc_deadline_at' => $discovered->copy()->addHours(72),
             'affected_staff_count' => $data['affected_staff_count'],
             'description' => $data['description'],
             'mitigation_measures' => $data['mitigation_measures'] ?? null,
@@ -342,7 +398,7 @@ class SettingsController extends Controller
             'reported_by' => auth()->id(),
         ]);
 
-        AuditService::log('ndpa.breach_logged', "Logged NDPA breach incident \"{$breach->title}\" (72h NDPC deadline: {$breach->ndpc_deadline_at->format('Y-m-d H:i')})", $breach, $breach->company_id);
+        AuditService::log('ndpa.breach_logged', "Logged NDPA breach incident \"{$breach->title}\"", $breach, $breach->company_id);
 
         return redirect()->route('settings.index', ['tab' => 'compliance'])->with('success', 'Breach incident recorded with 72-hour NDPC reporting deadline.');
     }
@@ -364,7 +420,7 @@ class SettingsController extends Controller
             abort(404, 'Backup archive not found.');
         }
 
-        AuditService::log('system.backup_downloaded', "Downloaded encrypted/private backup archive {$backup->filename}", $backup);
+        AuditService::log('system.backup_downloaded', "Downloaded private backup archive {$backup->filename}", $backup);
 
         return response()->download($path, $backup->filename);
     }
@@ -388,5 +444,12 @@ class SettingsController extends Controller
         $result = $wa->handleInboundWebhook($request->all());
 
         return response()->json(['status' => 'ok'] + $result);
+    }
+
+    public function smsWebhookReceive(Request $request, SmsManager $sms): JsonResponse
+    {
+        $updated = $sms->handleDeliveryCallback($request->all());
+
+        return response()->json(['status' => 'ok', 'updated' => $updated]);
     }
 }

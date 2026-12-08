@@ -5,24 +5,20 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Company;
 use App\Models\Department;
-use App\Models\Document;
+use App\Models\DirectMessage;
 use App\Models\Employment;
 use App\Models\EmploymentMovement;
 use App\Models\LeaveBalance;
-use App\Models\OnboardingTask;
 use App\Models\Person;
 use App\Models\ProfileChangeRequest;
-use App\Models\Role;
-use App\Models\TrainingRecord;
-use App\Models\User;
-use App\Models\UserRoleAssignment;
 use App\Services\AuditService;
 use App\Services\ReportExportService;
+use App\Services\Sms\SmsManager;
 use App\Services\TenantContext;
+use App\Services\WhatsAppCloudService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
@@ -45,7 +41,6 @@ class EmployeeController extends Controller
         $query = Person::with(['employments.company', 'employments.department', 'user'])
             ->where('is_anonymized', false);
 
-        // Enforce server-side company & department scope
         if ($companyIds !== null || $deptIds !== null) {
             $query->whereHas('employments', function ($q) use ($companyIds, $deptIds) {
                 if ($companyIds !== null) {
@@ -57,10 +52,10 @@ class EmployeeController extends Controller
             });
         }
 
-        // Search by name, Staff ID, Staff ref, email, phone
         if ($search = trim((string) $request->input('search'))) {
             $query->where(function ($w) use ($search) {
                 $w->where('first_name', 'like', "%{$search}%")
+                    ->orWhere('middle_name', 'like', "%{$search}%")
                     ->orWhere('last_name', 'like', "%{$search}%")
                     ->orWhere('preferred_name', 'like', "%{$search}%")
                     ->orWhere('staff_reference', 'like', "%{$search}%")
@@ -70,38 +65,24 @@ class EmployeeController extends Controller
             });
         }
 
-        // Filters: company, department, status, employment_type, job_title, location, hired_from
         $filterCompany = $request->input('company_id');
         if ($filterCompany && $user->canAccessCompany((int) $filterCompany)) {
             $query->whereHas('employments', fn ($e) => $e->where('company_id', (int) $filterCompany));
         }
-
         if ($filterDept = $request->input('department_id')) {
             $query->whereHas('employments', fn ($e) => $e->where('department_id', (int) $filterDept));
         }
         if ($filterStatus = $request->input('employment_status')) {
             $query->whereHas('employments', fn ($e) => $e->where('employment_status', $filterStatus));
         }
-        if ($filterType = $request->input('employment_type')) {
-            $query->whereHas('employments', fn ($e) => $e->where('employment_type', $filterType));
-        }
-        if ($filterTitle = trim((string) $request->input('job_title'))) {
-            $query->whereHas('employments', fn ($e) => $e->where('job_title', 'like', "%{$filterTitle}%"));
-        }
-        if ($filterLoc = trim((string) $request->input('location'))) {
-            $query->whereHas('employments', fn ($e) => $e->where('work_location', 'like', "%{$filterLoc}%"));
-        }
-        if ($filterHired = $request->input('hired_from')) {
-            $query->whereHas('employments', fn ($e) => $e->where('start_date', '>=', $filterHired));
-        }
 
-        $people = $query->orderBy('last_name')->orderBy('first_name')->paginate(15)->withQueryString();
+        $people = $query->orderBy('first_name')->orderBy('last_name')->paginate(20)->withQueryString();
 
         $companies = $tenant->accessibleCompanies();
         $departments = Department::with('company')
             ->when($companyIds !== null, fn ($q) => $q->whereIn('company_id', $companyIds))
             ->when($deptIds !== null, fn ($q) => $q->whereIn('id', $deptIds))
-            ->orderBy('name')
+            ->orderBy('company_id')->orderBy('name')
             ->get();
 
         return view('employees.index', compact('people', 'companies', 'departments'));
@@ -112,121 +93,130 @@ class EmployeeController extends Controller
         $tenant->authorizePermission('employees.manage');
 
         $companies = $tenant->accessibleCompanies();
-        $departments = Department::whereIn('company_id', $companies->pluck('id'))->orderBy('name')->get();
-        $roles = Role::orderBy('id')->get();
-        $nextRef = 'TH-'.now()->format('Y').'-'.str_pad((string) (Person::count() + 1), 4, '0', STR_PAD_LEFT);
+        $departments = Department::with('company')
+            ->whereIn('company_id', $companies->pluck('id'))
+            ->orderBy('company_id')->orderBy('name')
+            ->get();
 
-        return view('employees.create', compact('companies', 'departments', 'roles', 'nextRef'));
+        return view('employees.create', compact('companies', 'departments'));
     }
 
     public function store(Request $request, TenantContext $tenant): RedirectResponse
     {
         $tenant->authorizePermission('employees.manage');
 
+        // Support both streamlined single full_name input and first_name/last_name inputs
+        $fullName = trim((string) $request->input('full_name', ''));
+        if ($fullName !== '' && ! $request->filled('first_name')) {
+            $parts = preg_split('/\s+/', $fullName);
+            $firstName = array_shift($parts);
+            $lastName = count($parts) > 0 ? array_pop($parts) : $firstName;
+            $middleName = count($parts) > 0 ? implode(' ', $parts) : null;
+            $request->merge([
+                'first_name' => $firstName,
+                'middle_name' => $middleName,
+                'last_name' => $lastName,
+            ]);
+        }
+
+        // Support both streamlined single company_id form fields and multi-assignment array
+        if (! $request->has('assignments') && $request->filled('company_id')) {
+            $request->merge([
+                'assignments' => [[
+                    'company_id' => $request->input('company_id'),
+                    'department_id' => $request->input('department_id'),
+                    'staff_id' => $request->input('staff_id'),
+                    'job_title' => $request->input('job_title'),
+                    'employment_type' => $request->input('employment_type', 'full_time'),
+                    'employment_status' => $request->input('employment_status', 'active'),
+                    'work_location' => $request->input('work_location'),
+                    'start_date' => $request->input('start_date', now()->toDateString()),
+                ]],
+            ]);
+        }
+
         $data = $request->validate([
             'first_name' => ['required', 'string', 'max:80'],
             'middle_name' => ['nullable', 'string', 'max:80'],
             'last_name' => ['required', 'string', 'max:80'],
             'preferred_name' => ['nullable', 'string', 'max:80'],
-            'gender' => ['nullable', 'string', 'max:24'],
             'date_of_birth' => ['nullable', 'date', 'before:today'],
-            'marital_status' => ['nullable', 'string', 'max:32'],
-            'nationality' => ['nullable', 'string', 'max:64'],
-            'state_of_origin' => ['nullable', 'string', 'max:64'],
-            'national_id_number' => ['nullable', 'string', 'max:64'],
-            'nitf_number' => ['nullable', 'string', 'max:64'],
             'work_email' => ['nullable', 'email', 'max:160'],
-            'personal_email' => ['nullable', 'email', 'max:160'],
             'phone_primary' => ['required', 'string', 'max:40'],
-            'phone_secondary' => ['nullable', 'string', 'max:40'],
             'whatsapp_number' => ['nullable', 'string', 'max:40'],
-            'address' => ['nullable', 'string', 'max:400'],
-            'city' => ['nullable', 'string', 'max:80'],
-            'state' => ['nullable', 'string', 'max:80'],
-            'emergency_contact_name' => ['nullable', 'string', 'max:120'],
-            'emergency_contact_relationship' => ['nullable', 'string', 'max:64'],
-            'emergency_contact_phone' => ['nullable', 'string', 'max:40'],
-            'qualifications_text' => ['nullable', 'string', 'max:1000'],
-            'initial_training_title' => ['nullable', 'string', 'max:160'],
+            'sms_number' => ['nullable', 'string', 'max:40'],
             'photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:3072'],
-            'employment_document' => ['nullable', 'file', 'mimes:pdf,doc,docx,jpg,jpeg,png', 'max:5120'],
             'assignments' => ['required', 'array', 'min:1'],
             'assignments.*.company_id' => ['required', 'exists:companies,id'],
             'assignments.*.department_id' => ['nullable', 'exists:departments,id'],
-            'assignments.*.staff_id' => ['required', 'string', 'max:32'],
+            'assignments.*.staff_id' => ['nullable', 'string', 'max:32'],
             'assignments.*.job_title' => ['required', 'string', 'max:140'],
-            'assignments.*.employment_type' => ['required', 'in:full_time,part_time,contract,intern'],
+            'assignments.*.employment_type' => ['nullable', 'in:full_time,part_time,contract,intern'],
             'assignments.*.employment_status' => ['required', 'in:active,probation,on_leave,suspended,exited'],
             'assignments.*.work_location' => ['nullable', 'string', 'max:120'],
             'assignments.*.start_date' => ['required', 'date'],
-            'grant_portal_access' => ['nullable', 'boolean'],
-            'portal_role_id' => ['nullable', 'exists:roles,id'],
         ]);
 
         foreach ($data['assignments'] as $asgn) {
             $tenant->authorizeCompany((int) $asgn['company_id']);
         }
 
+        // NOTE: Adding an employee NEVER automatically creates a portal login account.
         $person = DB::transaction(function () use ($request, $data) {
             $photoPath = null;
             if ($request->hasFile('photo')) {
                 $photoPath = $request->file('photo')->store('photos', 'local');
             }
 
-            $quals = array_values(array_filter(array_map('trim', explode("\n", (string) ($data['qualifications_text'] ?? '')))));
-            $ref = 'TH-'.now()->format('Y').'-'.str_pad((string) (Person::max('id') + 1), 4, '0', STR_PAD_LEFT);
+            $nextId = ((int) Person::max('id')) + 1;
+            $ref = 'TH-'.now()->format('Y').'-'.str_pad((string) $nextId, 4, '0', STR_PAD_LEFT);
+            while (Person::where('staff_reference', $ref)->exists()) {
+                $nextId++;
+                $ref = 'TH-'.now()->format('Y').'-'.str_pad((string) $nextId, 4, '0', STR_PAD_LEFT);
+            }
+
+            $waOpt = $request->boolean('whatsapp_opt_in', false);
+            $smsOpt = $request->boolean('sms_opt_in', true);
+            $emailOpt = $request->boolean('email_opt_in', true);
 
             $person = Person::create([
                 'staff_reference' => $ref,
-                'first_name' => $data['first_name'],
-                'middle_name' => $data['middle_name'] ?? null,
-                'last_name' => $data['last_name'],
-                'preferred_name' => $data['preferred_name'] ?? null,
-                'gender' => $data['gender'] ?? null,
+                'first_name' => trim($data['first_name']),
+                'middle_name' => ! empty($data['middle_name']) ? trim($data['middle_name']) : null,
+                'last_name' => trim($data['last_name']),
+                'preferred_name' => ! empty($data['preferred_name']) ? trim($data['preferred_name']) : null,
                 'date_of_birth' => $data['date_of_birth'] ?? null,
-                'marital_status' => $data['marital_status'] ?? null,
-                'nationality' => $data['nationality'] ?? 'Nigerian',
-                'state_of_origin' => $data['state_of_origin'] ?? null,
-                'national_id_number' => $data['national_id_number'] ?? null,
-                'nitf_number' => $data['nitf_number'] ?? null,
                 'photo_path' => $photoPath,
-                'work_email' => $data['work_email'] ?? null,
-                'personal_email' => $data['personal_email'] ?? null,
-                'phone_primary' => $data['phone_primary'],
-                'phone_secondary' => $data['phone_secondary'] ?? null,
-                'whatsapp_number' => $data['whatsapp_number'] ?? $data['phone_primary'],
-                'address' => $data['address'] ?? null,
-                'city' => $data['city'] ?? null,
-                'state' => $data['state'] ?? null,
-                'emergency_contact_name' => $data['emergency_contact_name'] ?? null,
-                'emergency_contact_relationship' => $data['emergency_contact_relationship'] ?? null,
-                'emergency_contact_phone' => $data['emergency_contact_phone'] ?? null,
-                'qualifications' => $quals,
-                'whatsapp_opt_in' => $request->boolean('whatsapp_opt_in'),
-                'whatsapp_opt_in_at' => $request->boolean('whatsapp_opt_in') ? now() : null,
-                'email_opt_in' => $request->boolean('email_opt_in', true),
-                'email_opt_in_at' => $request->boolean('email_opt_in', true) ? now() : null,
-                'privacy_notice_accepted_at' => $request->boolean('privacy_notice_accepted', true) ? now() : null,
+                'work_email' => ! empty($data['work_email']) ? trim($data['work_email']) : null,
+                'phone_primary' => trim($data['phone_primary']),
+                'whatsapp_number' => ! empty($data['whatsapp_number']) ? trim($data['whatsapp_number']) : trim($data['phone_primary']),
+                'sms_number' => ! empty($data['sms_number']) ? trim($data['sms_number']) : trim($data['phone_primary']),
+                'whatsapp_opt_in' => $waOpt,
+                'whatsapp_opt_in_at' => $waOpt ? now() : null,
+                'sms_opt_in' => $smsOpt,
+                'sms_opt_in_at' => $smsOpt ? now() : null,
+                'email_opt_in' => $emailOpt,
+                'email_opt_in_at' => $emailOpt ? now() : null,
+                'privacy_notice_accepted_at' => now(),
+                'is_demo' => false,
             ]);
 
-            $primaryCompanyId = null;
             foreach ($data['assignments'] as $idx => $asgn) {
-                if ($idx === 0) {
-                    $primaryCompanyId = (int) $asgn['company_id'];
-                }
+                $company = Company::findOrFail((int) $asgn['company_id']);
+                $staffId = ! empty($asgn['staff_id']) ? strtoupper(trim($asgn['staff_id'])) : $this->generateStaffId($company);
 
                 $emp = Employment::create([
                     'person_id' => $person->id,
-                    'company_id' => (int) $asgn['company_id'],
-                    'department_id' => $asgn['department_id'] ?: null,
-                    'staff_id' => strtoupper($asgn['staff_id']),
-                    'job_title' => $asgn['job_title'],
-                    'employment_type' => $asgn['employment_type'],
+                    'company_id' => $company->id,
+                    'department_id' => ! empty($asgn['department_id']) ? (int) $asgn['department_id'] : null,
+                    'staff_id' => $staffId,
+                    'job_title' => trim($asgn['job_title']),
+                    'employment_type' => $asgn['employment_type'] ?? 'full_time',
                     'employment_status' => $asgn['employment_status'],
                     'work_location' => $asgn['work_location'] ?? null,
                     'start_date' => $asgn['start_date'],
                     'is_primary' => $idx === 0,
-                    'onboarding_status' => 'in_progress',
+                    'onboarding_status' => 'completed',
                 ]);
 
                 EmploymentMovement::create([
@@ -237,104 +227,28 @@ class EmployeeController extends Controller
                     'movement_type' => $idx === 0 ? 'hire' : 'company_assignment',
                     'new_job_title' => $emp->job_title,
                     'effective_date' => $emp->start_date,
-                    'notes' => $idx === 0 ? 'New employee registration' : 'Multi-company assignment created at onboarding',
+                    'notes' => $idx === 0 ? 'Added to TEAMHUB staff directory' : 'Additional company assignment',
                     'created_by' => auth()->id(),
                 ]);
 
-                // Auto-create leave balance & onboarding tasks for primary employment
                 if ($idx === 0) {
                     LeaveBalance::firstOrCreate(
                         ['person_id' => $person->id, 'company_id' => $emp->company_id, 'year' => (int) now()->format('Y'), 'leave_type' => 'annual'],
-                        ['entitled_days' => 20, 'used_days' => 0]
+                        ['entitled_days' => (int) ($company->settings['default_annual_leave_days'] ?? 20), 'used_days' => 0]
                     );
-                    LeaveBalance::firstOrCreate(
-                        ['person_id' => $person->id, 'company_id' => $emp->company_id, 'year' => (int) now()->format('Y'), 'leave_type' => 'sick'],
-                        ['entitled_days' => 10, 'used_days' => 0]
-                    );
-
-                    foreach ([
-                        ['Collect signed employment letter & NDA', 'HR'],
-                        ['Verify NIN, NITF & qualifications', 'Compliance'],
-                        ['Confirm NDPA Employee Privacy Notice & comms opt-in', 'Compliance'],
-                        ['Department induction & safety orientation', 'Orientation'],
-                    ] as $tIdx => [$tTitle, $tCat]) {
-                        OnboardingTask::create([
-                            'employment_id' => $emp->id,
-                            'company_id' => $emp->company_id,
-                            'title' => $tTitle,
-                            'category' => $tCat,
-                            'due_date' => now()->addDays(($tIdx + 1) * 4)->toDateString(),
-                            'status' => 'pending',
-                        ]);
-                    }
-                }
-            }
-
-            // Optional employment document upload (stored privately!)
-            if ($request->hasFile('employment_document')) {
-                $file = $request->file('employment_document');
-                $stored = $file->store('documents', 'local');
-                Document::create([
-                    'person_id' => $person->id,
-                    'company_id' => $primaryCompanyId,
-                    'category' => 'contract',
-                    'title' => 'Employment Document — '.$person->full_name,
-                    'file_path' => $stored,
-                    'original_filename' => $file->getClientOriginalName(),
-                    'mime_type' => $file->getClientMimeType() ?: 'application/octet-stream',
-                    'file_size' => $file->getSize() ?: 0,
-                    'is_confidential' => true,
-                    'uploaded_by' => auth()->id(),
-                ]);
-            }
-
-            // Optional initial training assignment
-            if (! empty($data['initial_training_title'])) {
-                TrainingRecord::create([
-                    'person_id' => $person->id,
-                    'company_id' => $primaryCompanyId,
-                    'title' => $data['initial_training_title'],
-                    'category' => 'Onboarding',
-                    'assigned_date' => now()->toDateString(),
-                    'due_date' => now()->addDays(21)->toDateString(),
-                    'status' => 'assigned',
-                ]);
-            }
-
-            // Optional Portal Account Invitation (only selected employees get logins!)
-            if ($request->boolean('grant_portal_access') && ! empty($data['work_email'])) {
-                if (! User::where('email', $data['work_email'])->exists()) {
-                    $portalUser = User::create([
-                        'person_id' => $person->id,
-                        'name' => $person->full_name,
-                        'email' => $data['work_email'],
-                        'password' => Hash::make(Str::random(24)),
-                        'status' => 'invited',
-                        'invitation_token' => Str::random(48),
-                        'invitation_expires_at' => now()->addDays(7),
-                    ]);
-
-                    $roleId = ! empty($data['portal_role_id']) ? (int) $data['portal_role_id'] : Role::where('slug', 'employee')->value('id');
-                    if ($roleId) {
-                        UserRoleAssignment::create([
-                            'user_id' => $portalUser->id,
-                            'role_id' => $roleId,
-                            'company_id' => $primaryCompanyId,
-                        ]);
-                    }
                 }
             }
 
             return $person;
         });
 
-        AuditService::log('employee.created', "Registered employee {$person->full_name} ({$person->staff_reference}) with ".count($data['assignments']).' company assignment(s)', $person);
+        AuditService::log('employee.created', "Added staff member {$person->full_name} ({$person->staff_reference})", $person);
 
         return redirect()->route('employees.show', $person->id)
-            ->with('success', "{$person->full_name} has been registered in the central staff database.");
+            ->with('success', "{$person->full_name} has been saved to the database. You can now send a WhatsApp or SMS test message directly from their profile.");
     }
 
-    public function show(Person $person, Request $request, TenantContext $tenant): View
+    public function show(Person $person, Request $request, TenantContext $tenant, WhatsAppCloudService $wa, SmsManager $sms): View
     {
         $user = auth()->user();
         $isSelf = $user->person_id && (int) $user->person_id === (int) $person->id;
@@ -358,7 +272,6 @@ class EmployeeController extends Controller
         $person->load([
             'employments.company',
             'employments.department',
-            'employments.onboardingTasks',
             'documents.company',
             'trainingRecords.company',
             'leaveRequests.company',
@@ -366,11 +279,10 @@ class EmployeeController extends Controller
             'performanceReviews.cycle',
             'performanceReviews.reviewer',
             'messageRecipients.message',
+            'directMessages.sender',
             'movements.fromCompany',
             'movements.toCompany',
             'movements.toDepartment',
-            'celebrations.company',
-            'recognitions.company',
             'profileChangeRequests',
             'user.roleAssignments.role',
         ]);
@@ -378,7 +290,9 @@ class EmployeeController extends Controller
         $canViewSensitive = $isSelf || $user->hasPermission('employees.view_sensitive');
         $activeTab = $request->input('tab', 'overview');
         $companies = $tenant->accessibleCompanies();
-        $departments = Department::whereIn('company_id', $companies->pluck('id'))->orderBy('name')->get();
+        $departments = Department::with('company')->whereIn('company_id', $companies->pluck('id'))->orderBy('name')->get();
+        $waConfig = $wa->config();
+        $smsConfig = $sms->config();
 
         $activityLogs = AuditLog::with('user')
             ->where(function ($q) use ($person) {
@@ -396,6 +310,8 @@ class EmployeeController extends Controller
             'activeTab',
             'companies',
             'departments',
+            'waConfig',
+            'smsConfig',
             'activityLogs'
         ));
     }
@@ -403,11 +319,7 @@ class EmployeeController extends Controller
     public function edit(Person $person, TenantContext $tenant): View
     {
         $tenant->authorizePermission('employees.manage');
-        $personCompanyIds = $person->employments()->pluck('company_id')->all();
-        $allowed = auth()->user()->accessibleCompanyIds();
-        if ($allowed !== null && empty(array_intersect($personCompanyIds, $allowed))) {
-            abort(403);
-        }
+        $this->authorizePersonAccess($person);
 
         return view('employees.edit', compact('person'));
     }
@@ -415,29 +327,23 @@ class EmployeeController extends Controller
     public function update(Request $request, Person $person, TenantContext $tenant): RedirectResponse
     {
         $tenant->authorizePermission('employees.manage');
+        $this->authorizePersonAccess($person);
 
         $data = $request->validate([
             'first_name' => ['required', 'string', 'max:80'],
             'middle_name' => ['nullable', 'string', 'max:80'],
             'last_name' => ['required', 'string', 'max:80'],
             'preferred_name' => ['nullable', 'string', 'max:80'],
-            'gender' => ['nullable', 'string', 'max:24'],
             'date_of_birth' => ['nullable', 'date'],
-            'marital_status' => ['nullable', 'string', 'max:32'],
-            'state_of_origin' => ['nullable', 'string', 'max:64'],
-            'national_id_number' => ['nullable', 'string', 'max:64'],
-            'nitf_number' => ['nullable', 'string', 'max:64'],
             'work_email' => ['nullable', 'email', 'max:160'],
             'personal_email' => ['nullable', 'email', 'max:160'],
             'phone_primary' => ['required', 'string', 'max:40'],
             'whatsapp_number' => ['nullable', 'string', 'max:40'],
+            'sms_number' => ['nullable', 'string', 'max:40'],
             'address' => ['nullable', 'string', 'max:400'],
-            'city' => ['nullable', 'string', 'max:80'],
-            'state' => ['nullable', 'string', 'max:80'],
             'emergency_contact_name' => ['nullable', 'string', 'max:120'],
             'emergency_contact_relationship' => ['nullable', 'string', 'max:64'],
             'emergency_contact_phone' => ['nullable', 'string', 'max:40'],
-            'qualifications_text' => ['nullable', 'string', 'max:1000'],
             'photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:3072'],
         ]);
 
@@ -445,55 +351,225 @@ class EmployeeController extends Controller
             $person->photo_path = $request->file('photo')->store('photos', 'local');
         }
 
-        $quals = array_values(array_filter(array_map('trim', explode("\n", (string) ($data['qualifications_text'] ?? '')))));
         $waOpt = $request->boolean('whatsapp_opt_in');
+        $smsOpt = $request->boolean('sms_opt_in');
         $emailOpt = $request->boolean('email_opt_in', true);
 
         $person->fill([
-            'first_name' => $data['first_name'],
+            'first_name' => trim($data['first_name']),
             'middle_name' => $data['middle_name'] ?? null,
-            'last_name' => $data['last_name'],
+            'last_name' => trim($data['last_name']),
             'preferred_name' => $data['preferred_name'] ?? null,
-            'gender' => $data['gender'] ?? null,
             'date_of_birth' => $data['date_of_birth'] ?? $person->date_of_birth,
-            'marital_status' => $data['marital_status'] ?? null,
-            'state_of_origin' => $data['state_of_origin'] ?? null,
-            'national_id_number' => $data['national_id_number'] ?? $person->national_id_number,
-            'nitf_number' => $data['nitf_number'] ?? $person->nitf_number,
             'work_email' => $data['work_email'] ?? null,
             'personal_email' => $data['personal_email'] ?? null,
-            'phone_primary' => $data['phone_primary'],
-            'whatsapp_number' => $data['whatsapp_number'] ?? $data['phone_primary'],
+            'phone_primary' => trim($data['phone_primary']),
+            'whatsapp_number' => ! empty($data['whatsapp_number']) ? trim($data['whatsapp_number']) : trim($data['phone_primary']),
+            'sms_number' => ! empty($data['sms_number']) ? trim($data['sms_number']) : trim($data['phone_primary']),
             'address' => $data['address'] ?? null,
-            'city' => $data['city'] ?? null,
-            'state' => $data['state'] ?? null,
             'emergency_contact_name' => $data['emergency_contact_name'] ?? null,
             'emergency_contact_relationship' => $data['emergency_contact_relationship'] ?? null,
             'emergency_contact_phone' => $data['emergency_contact_phone'] ?? null,
-            'qualifications' => $quals,
             'whatsapp_opt_in' => $waOpt,
             'whatsapp_opt_in_at' => $waOpt && ! $person->whatsapp_opt_in ? now() : $person->whatsapp_opt_in_at,
             'whatsapp_opt_out_at' => ! $waOpt && $person->whatsapp_opt_in ? now() : $person->whatsapp_opt_out_at,
+            'sms_opt_in' => $smsOpt,
+            'sms_opt_in_at' => $smsOpt && ! $person->sms_opt_in ? now() : $person->sms_opt_in_at,
+            'sms_opt_out_at' => ! $smsOpt && $person->sms_opt_in ? now() : $person->sms_opt_out_at,
             'email_opt_in' => $emailOpt,
             'email_opt_out_at' => ! $emailOpt && $person->email_opt_in ? now() : $person->email_opt_out_at,
         ])->save();
 
-        AuditService::log('employee.updated', "Updated central profile for {$person->full_name} ({$person->staff_reference})", $person);
+        AuditService::log('employee.updated', "Updated staff profile for {$person->full_name} ({$person->staff_reference})", $person);
 
-        return redirect()->route('employees.show', $person->id)->with('success', 'Central employee profile updated successfully.');
+        return redirect()->route('employees.show', $person->id)->with('success', 'Staff profile updated.');
     }
 
     /**
-     * Add another company assignment to an existing central Person profile (multi-company employment!).
+     * Send a direct WhatsApp message or WhatsApp Test message from an employee's profile.
      */
+    public function sendWhatsApp(Request $request, Person $person, TenantContext $tenant, WhatsAppCloudService $wa): RedirectResponse
+    {
+        $tenant->authorizePermission('communications.manage');
+        $this->authorizePersonAccess($person);
+
+        $data = $request->validate([
+            'body' => ['required', 'string', 'max:2000'],
+            'template_name' => ['nullable', 'string', 'max:120'],
+            'is_test' => ['nullable', 'boolean'],
+            'idempotency_key' => ['nullable', 'string', 'max:64'],
+        ]);
+
+        if (! empty($data['idempotency_key']) && DirectMessage::where('idempotency_key', $data['idempotency_key'])->exists()) {
+            return back()->with('status', 'This WhatsApp message was already submitted (duplicate send prevented).');
+        }
+
+        $targetPhone = $person->whatsapp_number ?: $person->phone_primary;
+        if (empty($targetPhone)) {
+            return back()->withErrors(['whatsapp' => 'This employee has no registered WhatsApp number. Update their contact information first.']);
+        }
+
+        if (! $person->whatsapp_opt_in) {
+            return back()->withErrors(['whatsapp' => "Cannot send WhatsApp message: {$person->full_name} has not opted in to WhatsApp communications."]);
+        }
+
+        $company = $person->primaryEmployment?->company;
+        $isTest = $request->boolean('is_test');
+
+        $dm = DirectMessage::create([
+            'person_id' => $person->id,
+            'company_id' => $company?->id,
+            'sent_by' => auth()->id(),
+            'channel' => 'whatsapp',
+            'is_test' => $isTest,
+            'recipient_address' => $targetPhone,
+            'body' => $data['body'],
+            'template_name' => ! empty($data['template_name']) ? trim($data['template_name']) : null,
+            'provider' => 'meta_whatsapp',
+            'idempotency_key' => $data['idempotency_key'] ?: Str::uuid()->toString(),
+            'status' => 'pending',
+        ]);
+
+        $result = $wa->sendTextOrTemplate(
+            $targetPhone,
+            $data['body'],
+            $dm->template_name,
+            $dm->template_name ? [$person->full_name, $company?->name ?? 'TEAMHUB'] : [],
+            $company?->whatsapp_phone_number_id
+        );
+
+        if ($result['ok']) {
+            $dm->update([
+                'status' => 'submitted', // Honest state: accepted by Meta API, awaiting webhook receipt
+                'provider_message_id' => $result['provider_message_id'] ?? null,
+                'provider_response' => $result['response'] ?? null,
+                'submitted_at' => now(),
+            ]);
+            AuditService::log('whatsapp.submitted', "Submitted WhatsApp ".($isTest ? 'test ' : '')."message to {$person->full_name} ({$targetPhone})", $dm, $company?->id);
+
+            return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+                ->with('success', 'WhatsApp message submitted to Meta Cloud API (Status: Submitted — awaiting delivery webhook confirmation).');
+        }
+
+        $dm->update([
+            'status' => 'failed',
+            'failure_reason' => $result['error'] ?? 'Meta WhatsApp API rejected the request.',
+            'provider_response' => $result['response'] ?? null,
+            'failed_at' => now(),
+        ]);
+
+        AuditService::log('whatsapp.failed', "WhatsApp dispatch failed for {$person->full_name}: {$dm->failure_reason}", $dm, $company?->id);
+
+        return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+            ->withErrors(['whatsapp' => 'WhatsApp failed: '.$dm->failure_reason]);
+    }
+
+    /**
+     * Send a direct SMS or SMS Test message from an employee's profile via configured SMS adapter.
+     */
+    public function sendSms(Request $request, Person $person, TenantContext $tenant, SmsManager $sms): RedirectResponse
+    {
+        $tenant->authorizePermission('communications.manage');
+        $this->authorizePersonAccess($person);
+
+        $data = $request->validate([
+            'body' => ['required', 'string', 'max:918'],
+            'is_test' => ['nullable', 'boolean'],
+            'idempotency_key' => ['nullable', 'string', 'max:64'],
+        ]);
+
+        if (! empty($data['idempotency_key']) && DirectMessage::where('idempotency_key', $data['idempotency_key'])->exists()) {
+            return back()->with('status', 'This SMS was already submitted (duplicate send prevented).');
+        }
+
+        $targetPhone = $person->sms_number ?: $person->phone_primary;
+        if (empty($targetPhone)) {
+            return back()->withErrors(['sms' => 'This employee has no registered SMS number. Update their contact information first.']);
+        }
+
+        if (! $person->sms_opt_in) {
+            return back()->withErrors(['sms' => "Cannot send SMS: {$person->full_name} has opted out of SMS communications."]);
+        }
+
+        $company = $person->primaryEmployment?->company;
+        $isTest = $request->boolean('is_test');
+        $smsCfg = $sms->config();
+
+        $dm = DirectMessage::create([
+            'person_id' => $person->id,
+            'company_id' => $company?->id,
+            'sent_by' => auth()->id(),
+            'channel' => 'sms',
+            'is_test' => $isTest,
+            'recipient_address' => $targetPhone,
+            'body' => $data['body'],
+            'provider' => $smsCfg['provider'],
+            'idempotency_key' => $data['idempotency_key'] ?: Str::uuid()->toString(),
+            'status' => 'pending',
+        ]);
+
+        $result = $sms->send($targetPhone, $data['body']);
+
+        if ($result['ok']) {
+            $dm->update([
+                'status' => 'submitted', // Honest state: accepted by SMS gateway, not yet confirmed delivered
+                'provider_message_id' => $result['provider_message_id'] ?? null,
+                'provider_response' => $result['response'] ?? null,
+                'submitted_at' => now(),
+            ]);
+            AuditService::log('sms.submitted', "Submitted SMS ".($isTest ? 'test ' : '')."to {$person->full_name} ({$targetPhone}) via {$smsCfg['provider']}", $dm, $company?->id);
+
+            return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+                ->with('success', 'SMS submitted to gateway (Status: Submitted — awaiting provider delivery receipt).');
+        }
+
+        $dm->update([
+            'status' => 'failed',
+            'failure_reason' => $result['error'] ?? 'SMS provider rejected the request.',
+            'provider_response' => $result['response'] ?? null,
+            'failed_at' => now(),
+        ]);
+
+        AuditService::log('sms.failed', "SMS dispatch failed for {$person->full_name}: {$dm->failure_reason}", $dm, $company?->id);
+
+        return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'communications'])
+            ->withErrors(['sms' => 'SMS failed: '.$dm->failure_reason]);
+    }
+
+    public function deactivate(Person $person, TenantContext $tenant): RedirectResponse
+    {
+        $tenant->authorizePermission('employees.manage');
+        $this->authorizePersonAccess($person);
+
+        $person->employments()->whereIn('employment_status', ['active', 'probation', 'on_leave', 'suspended'])->update([
+            'employment_status' => 'exited',
+            'end_date' => now()->toDateString(),
+            'exit_reason' => 'Deactivated by administrator',
+        ]);
+
+        $person->update([
+            'retention_until' => now()->addYears((int) config('teamhub.retention_years', 3))->toDateString(),
+        ]);
+
+        if ($person->user) {
+            $person->user->update(['status' => 'deactivated']);
+        }
+
+        AuditService::log('employee.deactivated', "Deactivated staff record {$person->full_name} ({$person->staff_reference})", $person);
+
+        return redirect()->route('employees.show', $person->id)
+            ->with('success', "{$person->full_name} has been deactivated. Any linked portal login has been disabled.");
+    }
+
     public function addAssignment(Request $request, Person $person, TenantContext $tenant): RedirectResponse
     {
         $tenant->authorizePermission('employees.manage');
+        $this->authorizePersonAccess($person);
 
         $data = $request->validate([
             'company_id' => ['required', 'exists:companies,id'],
             'department_id' => ['nullable', 'exists:departments,id'],
-            'staff_id' => ['required', 'string', 'max:32'],
+            'staff_id' => ['nullable', 'string', 'max:32'],
             'job_title' => ['required', 'string', 'max:140'],
             'employment_type' => ['required', 'in:full_time,part_time,contract,intern'],
             'employment_status' => ['required', 'in:active,probation,on_leave'],
@@ -501,14 +577,16 @@ class EmployeeController extends Controller
             'start_date' => ['required', 'date'],
         ]);
 
-        $tenant->authorizeCompany((int) $data['company_id']);
+        $company = Company::findOrFail((int) $data['company_id']);
+        $tenant->authorizeCompany($company->id);
+        $staffId = ! empty($data['staff_id']) ? strtoupper(trim($data['staff_id'])) : $this->generateStaffId($company);
 
         $emp = Employment::create([
             'person_id' => $person->id,
-            'company_id' => (int) $data['company_id'],
-            'department_id' => $data['department_id'] ?: null,
-            'staff_id' => strtoupper($data['staff_id']),
-            'job_title' => $data['job_title'],
+            'company_id' => $company->id,
+            'department_id' => ! empty($data['department_id']) ? (int) $data['department_id'] : null,
+            'staff_id' => $staffId,
+            'job_title' => trim($data['job_title']),
             'employment_type' => $data['employment_type'],
             'employment_status' => $data['employment_status'],
             'work_location' => $data['work_location'] ?? null,
@@ -529,18 +607,16 @@ class EmployeeController extends Controller
             'created_by' => auth()->id(),
         ]);
 
-        AuditService::log('employee.company_assigned', "Assigned {$person->full_name} to additional company #{$emp->company_id} as {$emp->job_title}", $person, $emp->company_id);
+        AuditService::log('employee.company_assigned', "Assigned {$person->full_name} to {$company->name} as {$emp->job_title}", $person, $company->id);
 
         return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'employment'])
-            ->with('success', 'Additional company assignment created using the same central profile.');
+            ->with('success', "Assigned {$person->full_name} to {$company->name} under the same central profile.");
     }
 
-    /**
-     * Transfer an existing employment record to another company / department / job title.
-     */
     public function transfer(Request $request, Person $person, TenantContext $tenant): RedirectResponse
     {
         $tenant->authorizePermission('employees.manage');
+        $this->authorizePersonAccess($person);
 
         $data = $request->validate([
             'employment_id' => ['required', 'exists:employments,id'],
@@ -560,8 +636,8 @@ class EmployeeController extends Controller
 
         $emp->update([
             'company_id' => (int) $data['to_company_id'],
-            'department_id' => $data['to_department_id'] ?: null,
-            'job_title' => $data['new_job_title'],
+            'department_id' => ! empty($data['to_department_id']) ? (int) $data['to_department_id'] : null,
+            'job_title' => trim($data['new_job_title']),
         ]);
 
         EmploymentMovement::create([
@@ -582,7 +658,7 @@ class EmployeeController extends Controller
         AuditService::log('employee.transferred', "Transferred {$person->full_name} to {$emp->job_title}", $person, $emp->company_id);
 
         return redirect()->route('employees.show', ['person' => $person->id, 'tab' => 'employment'])
-            ->with('success', 'Employee transfer / role change recorded.');
+            ->with('success', 'Employee assignment updated.');
     }
 
     public function requestProfileChange(Request $request, Person $person): RedirectResponse
@@ -624,9 +700,7 @@ class EmployeeController extends Controller
             'status' => 'pending',
         ]);
 
-        AuditService::log('employee.profile_change_requested', "Submitted profile update request for {$person->full_name}", $person, $primaryCoId);
-
-        return back()->with('success', 'Your profile update request has been submitted for HR approval.');
+        return back()->with('success', 'Profile update request submitted for approval.');
     }
 
     public function reviewProfileChange(Request $request, ProfileChangeRequest $changeRequest, TenantContext $tenant): RedirectResponse
@@ -652,8 +726,6 @@ class EmployeeController extends Controller
             $changeRequest->person->update($updates);
         }
 
-        AuditService::log('employee.profile_change_'.$data['decision'], "Profile change request #{$changeRequest->id} {$data['decision']} for {$changeRequest->person->full_name}", $changeRequest, $changeRequest->company_id);
-
         return back()->with('success', "Profile update request marked as {$data['decision']}.");
     }
 
@@ -678,7 +750,7 @@ class EmployeeController extends Controller
 
         $imported = 0;
         while (($row = fgetcsv($handle)) !== false) {
-            if (count($row) < 3) {
+            if (count($row) < 2) {
                 continue;
             }
             $assoc = array_combine(array_slice($header, 0, count($row)), array_slice($row, 0, count($header)));
@@ -686,15 +758,20 @@ class EmployeeController extends Controller
                 continue;
             }
 
-            $ref = 'TH-'.now()->format('Y').'-'.str_pad((string) (Person::max('id') + 1), 4, '0', STR_PAD_LEFT);
+            $nextId = ((int) Person::max('id')) + 1;
+            $ref = 'TH-'.now()->format('Y').'-'.str_pad((string) $nextId, 4, '0', STR_PAD_LEFT);
+            $phone = trim($assoc['phone'] ?? '');
             $person = Person::create([
                 'staff_reference' => $ref,
                 'first_name' => trim($assoc['first_name']),
                 'last_name' => trim($assoc['last_name']),
                 'work_email' => trim($assoc['email'] ?? '') ?: null,
-                'phone_primary' => trim($assoc['phone'] ?? '+2340000000000'),
-                'whatsapp_number' => trim($assoc['phone'] ?? ''),
+                'phone_primary' => $phone ?: null,
+                'whatsapp_number' => trim($assoc['whatsapp_number'] ?? $phone) ?: null,
+                'sms_number' => trim($assoc['sms_number'] ?? $phone) ?: null,
+                'sms_opt_in' => true,
                 'email_opt_in' => true,
+                'is_demo' => false,
             ]);
 
             $deptId = null;
@@ -710,8 +787,8 @@ class EmployeeController extends Controller
                 'person_id' => $person->id,
                 'company_id' => $company->id,
                 'department_id' => $deptId,
-                'staff_id' => strtoupper(trim($assoc['staff_id'] ?? ($company->code.'-'.rand(100, 999)))),
-                'job_title' => trim($assoc['job_title'] ?? 'Staff Member'),
+                'staff_id' => ! empty($assoc['staff_id']) ? strtoupper(trim($assoc['staff_id'])) : $this->generateStaffId($company),
+                'job_title' => trim($assoc['job_title'] ?? 'Staff'),
                 'employment_type' => 'full_time',
                 'employment_status' => 'active',
                 'start_date' => ! empty($assoc['start_date']) ? $assoc['start_date'] : now()->toDateString(),
@@ -732,11 +809,11 @@ class EmployeeController extends Controller
         $companyIds = $tenant->effectiveCompanyIds();
 
         $employments = Employment::with(['person', 'company', 'department'])
+            ->whereHas('person', fn ($p) => $p->where('is_anonymized', false))
             ->when($companyIds !== null, fn ($q) => $q->whereIn('company_id', $companyIds))
             ->get();
 
-        // Notice: Full Date of Birth is NEVER exported in general directory (NDPA data minimisation)
-        $headers = ['Staff Ref', 'Staff ID', 'Full Name', 'Company', 'Department', 'Job Title', 'Type', 'Status', 'Work Email', 'Phone', 'Start Date'];
+        $headers = ['Staff Ref', 'Staff ID', 'Full Name', 'Company', 'Department', 'Job Title', 'Status', 'Phone', 'WhatsApp', 'SMS', 'Work Email', 'Start Date'];
         $rows = $employments->map(fn (Employment $e) => [
             $e->person?->staff_reference,
             $e->staff_id,
@@ -744,10 +821,11 @@ class EmployeeController extends Controller
             $e->company?->name,
             $e->department?->name ?? '—',
             $e->job_title,
-            ucfirst(str_replace('_', ' ', $e->employment_type)),
             ucfirst(str_replace('_', ' ', $e->employment_status)),
-            $e->person?->work_email ?? '—',
             $e->person?->phone_primary ?? '—',
+            $e->person?->whatsapp_number ?? '—',
+            $e->person?->sms_number ?? '—',
+            $e->person?->work_email ?? '—',
             $e->start_date?->format('Y-m-d'),
         ])->all();
 
@@ -763,5 +841,29 @@ class EmployeeController extends Controller
         }
 
         return response()->file(Storage::disk('local')->path($person->photo_path));
+    }
+
+    private function authorizePersonAccess(Person $person): void
+    {
+        $allowed = auth()->user()->accessibleCompanyIds();
+        if ($allowed === null) {
+            return;
+        }
+        $personCompanyIds = $person->employments()->pluck('company_id')->all();
+        if (! empty($personCompanyIds) && empty(array_intersect($personCompanyIds, $allowed))) {
+            abort(403, 'You do not have permission to manage staff belonging to another company.');
+        }
+    }
+
+    private function generateStaffId(Company $company): string
+    {
+        $num = Employment::where('company_id', $company->id)->count() + 1;
+        $candidate = $company->code.'-'.str_pad((string) $num, 3, '0', STR_PAD_LEFT);
+        while (Employment::where('company_id', $company->id)->where('staff_id', $candidate)->exists()) {
+            $num++;
+            $candidate = $company->code.'-'.str_pad((string) $num, 3, '0', STR_PAD_LEFT);
+        }
+
+        return $candidate;
     }
 }

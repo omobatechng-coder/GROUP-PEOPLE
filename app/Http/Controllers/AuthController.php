@@ -16,8 +16,12 @@ use Illuminate\View\View;
 
 class AuthController extends Controller
 {
-    public function showLogin(): View
+    public function showLogin(): View|RedirectResponse
     {
+        if (User::count() === 0) {
+            return redirect()->route('setup.show');
+        }
+
         $companies = Company::where('status', 'active')->orderBy('id')->get();
 
         return view('auth.login', compact('companies'));
@@ -184,9 +188,8 @@ class AuthController extends Controller
             session(['pending_mfa_secret' => $secret]);
         }
         $uri = $totp->getProvisioningUri($user->email, $secret, 'TEAMHUB');
-        $demoCurrentCode = config('teamhub.demo_mode') ? $totp->getCurrentCode($secret) : null;
 
-        return view('auth.mfa-setup', compact('user', 'secret', 'uri', 'demoCurrentCode'));
+        return view('auth.mfa-setup', compact('user', 'secret', 'uri'));
     }
 
     public function enableMfa(Request $request, TotpService $totp): RedirectResponse

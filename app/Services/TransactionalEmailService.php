@@ -16,25 +16,41 @@ class TransactionalEmailService
         $password = SystemSetting::getValue('smtp_password', config('mail.mailers.smtp.password'));
         $encryption = SystemSetting::getValue('smtp_encryption', 'tls');
         $fromAddress = SystemSetting::getValue('mail_from_address', config('mail.from.address'));
-        $fromName = SystemSetting::getValue('mail_from_name', config('mail.from.name', 'TEAMHUB Portal'));
+        $fromName = SystemSetting::getValue('mail_from_name', config('mail.from.name', 'TEAMHUB'));
+        $lastTestOk = SystemSetting::getValue('smtp_last_test_ok');
+        $lastTestAt = SystemSetting::getValue('smtp_last_test_at');
 
-        $configured = ! empty($host) && ! in_array($host, ['127.0.0.1', 'localhost'], true) && ! empty($username);
+        $hasHost = ! empty($host) && ! in_array($host, ['127.0.0.1', 'localhost'], true);
+        $hasAuth = ! empty($username) && ! empty($password);
+        $configured = $hasHost && $hasAuth;
+
+        if (! $hasHost && empty($username)) {
+            $state = 'not_configured';
+        } elseif (! $configured) {
+            $state = 'incomplete';
+        } elseif ($lastTestOk === '1') {
+            $state = 'verified';
+        } elseif ($lastTestOk === '0') {
+            $state = 'failed';
+        } else {
+            $state = 'configured_untested';
+        }
 
         return [
             'host' => $host,
             'port' => $port,
             'username' => $username,
             'password' => $password,
+            'has_password' => ! empty($password),
             'encryption' => $encryption,
             'from_address' => $fromAddress,
             'from_name' => $fromName,
             'configured' => $configured,
+            'state' => $state,
+            'last_test_at' => $lastTestAt,
         ];
     }
 
-    /**
-     * Performs a real TCP/SMTP connectivity check. Never simulates success.
-     */
     public function testConnection(): array
     {
         $cfg = $this->config();
@@ -42,7 +58,7 @@ class TransactionalEmailService
             return [
                 'ok' => false,
                 'status' => 'not_configured',
-                'message' => 'SMTP host is not configured. Configure a transactional email provider (e.g., SendGrid, Mailgun, Postmark, or corporate SMTP).',
+                'message' => 'SMTP host is not configured.',
             ];
         }
 
@@ -53,6 +69,9 @@ class TransactionalEmailService
             $socket = @fsockopen($target, (int) $cfg['port'], $errno, $errstr, 6);
 
             if (! $socket) {
+                SystemSetting::setValue('email', 'smtp_last_test_ok', '0', false, auth()->id());
+                SystemSetting::setValue('email', 'smtp_last_test_at', now()->toIso8601String(), false, auth()->id());
+
                 return [
                     'ok' => false,
                     'status' => 'error',
@@ -63,12 +82,18 @@ class TransactionalEmailService
             $banner = fgets($socket, 512);
             fclose($socket);
 
+            SystemSetting::setValue('email', 'smtp_last_test_ok', '1', false, auth()->id());
+            SystemSetting::setValue('email', 'smtp_last_test_at', now()->toIso8601String(), false, auth()->id());
+
             return [
                 'ok' => true,
                 'status' => 'connected',
                 'message' => "Connected to SMTP server {$cfg['host']}:{$cfg['port']} (Banner: ".trim((string) $banner).')',
             ];
         } catch (\Throwable $e) {
+            SystemSetting::setValue('email', 'smtp_last_test_ok', '0', false, auth()->id());
+            SystemSetting::setValue('email', 'smtp_last_test_at', now()->toIso8601String(), false, auth()->id());
+
             return [
                 'ok' => false,
                 'status' => 'error',
@@ -88,8 +113,8 @@ class TransactionalEmailService
         if (! $cfg['configured']) {
             return [
                 'ok' => false,
-                'status' => 'not_configured',
-                'error' => 'Transactional SMTP credentials are not configured. No external email was transmitted.',
+                'status' => 'failed',
+                'error' => 'Transactional SMTP credentials are not configured.',
             ];
         }
 
@@ -114,7 +139,7 @@ class TransactionalEmailService
 
             return [
                 'ok' => true,
-                'status' => 'sent',
+                'status' => 'submitted',
             ];
         } catch (\Throwable $e) {
             return [

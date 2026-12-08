@@ -21,6 +21,7 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
         $middleware->validateCsrfTokens(except: [
             'webhooks/whatsapp',
+            'webhooks/sms',
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

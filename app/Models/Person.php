@@ -31,6 +31,7 @@ class Person extends Model
         'phone_primary',
         'phone_secondary',
         'whatsapp_number',
+        'sms_number',
         'address',
         'city',
         'state',
@@ -41,6 +42,9 @@ class Person extends Model
         'whatsapp_opt_in',
         'whatsapp_opt_in_at',
         'whatsapp_opt_out_at',
+        'sms_opt_in',
+        'sms_opt_in_at',
+        'sms_opt_out_at',
         'email_opt_in',
         'email_opt_in_at',
         'email_opt_out_at',
@@ -60,6 +64,9 @@ class Person extends Model
             'whatsapp_opt_in' => 'boolean',
             'whatsapp_opt_in_at' => 'datetime',
             'whatsapp_opt_out_at' => 'datetime',
+            'sms_opt_in' => 'boolean',
+            'sms_opt_in_at' => 'datetime',
+            'sms_opt_out_at' => 'datetime',
             'email_opt_in' => 'boolean',
             'email_opt_in_at' => 'datetime',
             'email_opt_out_at' => 'datetime',
@@ -185,6 +192,11 @@ class Person extends Model
     public function messageRecipients(): HasMany
     {
         return $this->hasMany(MessageRecipient::class)->latest();
+    }
+
+    public function directMessages(): HasMany
+    {
+        return $this->hasMany(DirectMessage::class)->latest();
     }
 
     public function profileChangeRequests(): HasMany

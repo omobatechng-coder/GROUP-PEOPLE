@@ -2,45 +2,45 @@
 
 **ONE TEAM. THREE COMPANIES. ONE HUB.**
 
-**SOL-TAYLOR INVESTMENTS** | **MEAT CONNOISSEUR** | **WARE LOG**
+**SOL-TAYLOR INVESTMENTS LIMITED** | **MEAT CONNOISSEUR NIGERIA** | **WARE LOG CO LTD**
 
 ---
 
 ## Overview
 
-TEAMHUB is a production-ready, multi-company HR, staff management, and employee engagement platform built with **PHP 8.3+ / Laravel**, relational **MySQL 8+ / SQLite**, server-side **Multi-Tenant RBAC**, **Official Meta WhatsApp Cloud API**, **Transactional SMTP Email**, and **NDPA / GAID & Nigeria Labour Act** compliance controls.
+TEAMHUB is a clean, production-ready, multi-company staff management and employee communication portal built with **PHP 8.3+ / Laravel**, relational **MySQL 8+ / SQLite**, server-side **Multi-Tenant RBAC**, **Official Meta WhatsApp Cloud API**, **Independent SMS Gateway (Termii / Custom HTTP)**, **Transactional SMTP Email**, and **NDPA / Nigeria Labour Act** compliance controls.
 
 ### Participating Group Companies
-1. **Sol-Taylor Investments Limited** (`STI`)
-2. **Meat Connoisseur Nigeria** (`MCN`)
+1. **SOL-TAYLOR INVESTMENTS LIMITED** (`STI`)
+2. **MEAT CONNOISSEUR NIGERIA** (`MCN`)
 3. **WARE LOG CO LTD** (`WLG`)
-*(Additional companies can be registered at any time from Companies → Add Company.)*
+
+*(Additional companies can be registered at any time from More → Companies.)*
 
 ---
 
-## Key Capabilities
+## Core Design Principles
 
-- **Central Person Profile + Multi-Company Employments**: One personal identity per employee (single DOB, NIN, NITF, contact & consent record) linked to one or more independent company employment records without duplicating personal data.
-- **9-Role Enterprise RBAC & Company Isolation**: Group Super Administrator, Group HR Administrator, Group Communications Administrator, Company Administrator, Company HR Officer, Department Manager, Employee, Auditor, and Technical System Administrator. Enforced strictly on the server side.
-- **Birthday & Celebration Centre**: Daily automated birthday draft generation, mandatory management approval queue (strictly prevents unapproved dispatch), and an executive **Corporate Greeting Card Studio** (HTML5 Canvas PNG export with company branding).
-- **Internal Communication Centre**: Audience targeting (Group-wide, Company, Department, Selected, Individual) with live database recipient counters, WhatsApp & Email channels, scheduling, approval workflow, and click-to-acknowledge compliance tracking.
-- **Complete HR Modules**: Onboarding checklists, Private Encrypted Document Vault, Leave Management & Balances, Training & Certificate Expiry, Performance Appraisals, Employee Recognition with PDF Certificates, Confidential Feedback, and Offboarding with 3-Year Nigeria Labour Act Retention Locks.
-- **Group Calendar & Reports**: Month/Week/List calendar merging birthdays, work anniversaries, approved leave, and company events; 9 report categories with real **PDF**, **Excel (.xls)**, and **CSV** exports.
-- **NDPA / GAID Security & Compliance**: TOTP Multi-Factor Authentication, encrypted sensitive fields (`NIN`, `NITF`, API secrets), login rate-limiting, inactivity session timeout, Data Subject Requests (enforcing 3-year Labour Act retention), 72-hour NDPC Breach Incident Register, immutable Audit Logs, and Private Database Backups.
-- **Zero Persistent Node.js Server Required**: Frontend assets are static/compiled in `public/` for standard PHP hosting compatibility.
+- **Zero Demo Data or Shared Passwords**: TEAMHUB ships with zero fictional employees, zero sample portraits, and zero pre-created administrator accounts. The directory starts completely clean (`"No staff records yet. Add your first employee to get started."`).
+- **One Login Only — Protected First-Time Owner Setup**: When zero accounts exist, TEAMHUB redirects to `/setup` where the owner creates the sole **Group Super Administrator** account using the server-configured `TEAMHUB_SETUP_SECRET`. Once created, `/setup` is permanently closed and public registration is disabled. Additional logins are only created when the owner deliberately adds them under **More → Users & Access**.
+- **Focused 5-Item Navigation**: `Overview`, `Staff`, `Messages`, `More`, and `Settings`. Secondary HR modules (Birthdays, Greeting Card Studio, Onboarding, Documents, Leave, Training, Performance, Recognition, Feedback, Offboarding, Calendar, Reports, Companies, Users & Access) live cleanly under **More**.
+- **Real Messaging with Honest Delivery Tracking**:
+  - **Official Meta WhatsApp Cloud API** with encrypted credentials, webhook delivery receipts (`sent`, `delivered`, `read`, `failed`), automatic `STOP` opt-out handling, and direct **Send WhatsApp Test** / **Send WhatsApp Message** actions on every employee profile.
+  - **Independent SMS Provider** (pluggable adapter architecture supporting **Termii** for Nigerian phone numbers and **Custom HTTP JSON** gateways) with encrypted API keys, DLR webhook support, and direct **Send SMS Test** / **Send SMS** actions on every employee profile.
+  - **Honest Status Reporting**: API acceptance is recorded as `submitted` — never falsely marked `delivered` until the provider confirms delivery via webhook. Unconfigured channels fail honestly with exact error reasons.
+- **Mandatory Birthday Approval**: Birthday greetings remain blocked from dispatch until explicitly approved by management.
+- **Record-Category Retention (Labour Act s. 75 & NDPA)**: Differentiates statutory 3-year employment/wage records from NDPA consent-based records (marketing/WhatsApp opt-ins, portraits, feedback) which can be erased immediately upon lawful request.
 
 ---
 
-## Live Preview Hosting (Shareable HTTPS URL for Mobile & Desktop Testing)
+## Live Hosting & Deployment
 
-### Option A: 1-Click Free HTTPS Live Preview on Render
-Deploy directly from this GitHub repository (uses `Dockerfile` + `render.yaml`, auto-migrates and seeds the demo database):
+### Live Portal (Render)
+Deployed automatically from `main` using `Dockerfile` and `render.yaml`:
+- Configure or retrieve `TEAMHUB_SETUP_SECRET` in **Render Dashboard → Environment**.
+- Visit `/setup` once to create the sole owner account.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/omobatechng-coder/GROUP-PEOPLE)
-
-Direct link: https://render.com/deploy?repo=https://github.com/omobatechng-coder/GROUP-PEOPLE
-
-### Option B: Instant Docker + MySQL 8 Stack (VPS / Local)
+### Docker + MySQL 8 Stack (VPS / Local)
 ```bash
 docker compose up -d --build
 ```
@@ -52,7 +52,7 @@ docker compose up -d --build
 ### Prerequisites
 - PHP 8.2+ with `pdo_mysql` / `pdo_sqlite`, `openssl`, `mbstring`, `gd`, `curl`, `xml`, `zip`
 - Composer 2+
-- MySQL 8+ (or SQLite for rapid local preview)
+- MySQL 8+ (or SQLite for local verification)
 
 ### Quick Start
 ```bash
@@ -63,19 +63,7 @@ php artisan migrate --seed
 php artisan serve
 ```
 
-### Demo Accounts (Clearly Marked DEMO)
-Default password for all demo accounts: `TeamHub@2026`
-
-| Role | Email | Access Scope |
-|---|---|---|
-| Group Super Administrator | `superadmin@teamhub.ng` | All 3 Companies (Full Authority) |
-| Group HR Administrator | `hr.group@teamhub.ng` | All 3 Companies (HR & Compliance) |
-| Group Comms Administrator | `comms@teamhub.ng` | All 3 Companies (Comms & Celebrations) |
-| Company Administrator | `admin.soltaylor@teamhub.ng` | Sol-Taylor Investments Limited ONLY |
-| Company HR Officer | `hr.meatconnoisseur@teamhub.ng` | Meat Connoisseur Nigeria ONLY |
-| Department Manager | `manager.warelog@teamhub.ng` | WARE LOG — Warehouse Dept ONLY |
-| Employee (Self-Service) | `employee@teamhub.ng` | Own Profile, Leave & Acknowledgements ONLY |
-| Group Auditor | `auditor@teamhub.ng` | Read-Only Reports, Compliance & Audit Logs |
+> `php artisan migrate --seed` seeds **only** the 3 genuine companies, baseline departments, 9 RBAC role definitions, and 6 retention policies — zero fake staff and zero login accounts. Open `/setup` to create your sole administrator login.
 
 ---
 

@@ -27,18 +27,32 @@ fi
 # Run migrations cleanly
 php artisan migrate --force --no-interaction
 
-# Auto-seed demo dataset ONLY if TEAMHUB_DEMO_MODE=true and companies table is empty
-if [ "${TEAMHUB_DEMO_MODE:-false}" = "true" ]; then
-    COMPANY_COUNT=$(php -r '
-        require "vendor/autoload.php";
-        $app = require "bootstrap/app.php";
-        $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-        echo \App\Models\Company::count();
-    ' 2>/dev/null || echo "0")
+# Seed ONLY genuine baseline configuration (3 companies, 9 roles, retention policies — ZERO demo staff or accounts)
+COMPANY_COUNT=$(php -r '
+    require "vendor/autoload.php";
+    $app = require "bootstrap/app.php";
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    echo \App\Models\Company::count();
+' 2>/dev/null || echo "0")
 
-    if [ "$COMPANY_COUNT" = "0" ]; then
-        php artisan db:seed --force --no-interaction
-    fi
+if [ "$COMPANY_COUNT" = "0" ]; then
+    php artisan db:seed --force --no-interaction
+fi
+
+# Safely remove any legacy demonstration records on existing live databases (backs up first, never touches genuine records)
+HAS_DEMO=$(php -r '
+    require "vendor/autoload.php";
+    $app = require "bootstrap/app.php";
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $demoPeople = \App\Models\Person::where("is_demo", true)->count();
+    $demoUsers = \App\Models\User::where("email", "like", "%@teamhub.ng")
+        ->orWhere("email", "like", "%-demo.ng")
+        ->count();
+    echo ($demoPeople + $demoUsers) > 0 ? "1" : "0";
+' 2>/dev/null || echo "0")
+
+if [ "$HAS_DEMO" = "1" ]; then
+    php artisan teamhub:purge-demo --force --no-interaction
 fi
 
 chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache /var/www/html/database

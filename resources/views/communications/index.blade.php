@@ -1,163 +1,190 @@
 @extends('layouts.app')
 
-@section('title', 'Communication Centre')
-@section('page_title', 'Internal Communication Centre')
+@section('title', 'Messages')
+@section('page_title', 'Messages')
 @section('breadcrumbs')
-    <span>Communications</span>
+    <span>Messages</span>
 @endsection
 
 @section('content')
 <div class="th-between th-mb-3">
     <div>
-        <h2 style="font-size:18px;font-weight:700;">Announcements &amp; Multi-Channel Broadcasts</h2>
-        <div class="th-text-muted">Manage drafts, approval queues, scheduled notices, and WhatsApp/Email broadcasts across participating companies.</div>
+        <h2 style="font-size:18px;font-weight:700;">Messaging Centre</h2>
+        <div class="th-text-muted">Send WhatsApp or SMS messages to individual staff or company groups, and inspect real delivery statuses.</div>
     </div>
     <div class="th-row">
-        <a href="{{ route('communications.acknowledgements') }}" class="th-btn th-btn-secondary">
-            <i data-lucide="clipboard-check"></i> Acknowledgements
+        <a href="{{ route('celebrations.approvals') }}" class="th-btn th-btn-secondary">
+            <i data-lucide="cake"></i> Birthday Approvals
         </a>
         @perm('communications.manage')
             <a href="{{ route('communications.create') }}" class="th-btn th-btn-primary">
-                <i data-lucide="pen-square"></i> Compose Message
+                <i data-lucide="send"></i> New Message
             </a>
         @endperm
     </div>
 </div>
 
-<!-- Status Summary -->
-<div class="th-grid th-grid-6 th-mb-3">
-    <a href="{{ route('communications.index', ['status' => 'draft']) }}" class="th-metric-card">
-        <div class="th-metric-label">Drafts</div>
-        <div class="th-metric-value">{{ $stats['draft'] }}</div>
+<!-- Separate Group Broadcasts vs Individual / Test Messages -->
+<div class="th-tabs">
+    <a href="{{ route('communications.index', ['tab' => 'broadcasts']) }}" class="th-tab {{ $tab === 'broadcasts' ? 'active' : '' }}">
+        Group Broadcasts ({{ $messages->total() }})
     </a>
-    <a href="{{ route('communications.index', ['status' => 'pending_approval']) }}" class="th-metric-card">
-        <div class="th-metric-label">Awaiting Approval</div>
-        <div class="th-metric-value" style="color:#B45309;">{{ $stats['pending_approval'] }}</div>
-    </a>
-    <a href="{{ route('communications.index', ['status' => 'scheduled']) }}" class="th-metric-card">
-        <div class="th-metric-label">Scheduled</div>
-        <div class="th-metric-value" style="color:#1E40AF;">{{ $stats['scheduled'] }}</div>
-    </a>
-    <a href="{{ route('communications.index', ['status' => 'sent']) }}" class="th-metric-card">
-        <div class="th-metric-label">Sent</div>
-        <div class="th-metric-value" style="color:#065F46;">{{ $stats['sent'] }}</div>
-    </a>
-    <a href="{{ route('communications.index', ['status' => 'failed']) }}" class="th-metric-card">
-        <div class="th-metric-label">Failed</div>
-        <div class="th-metric-value" style="color:#991B1B;">{{ $stats['failed'] }}</div>
-    </a>
-    <a href="{{ route('communications.index', ['status' => 'rejected']) }}" class="th-metric-card">
-        <div class="th-metric-label">Rejected</div>
-        <div class="th-metric-value">{{ $stats['rejected'] }}</div>
+    <a href="{{ route('communications.index', ['tab' => 'direct']) }}" class="th-tab {{ $tab === 'direct' ? 'active' : '' }}">
+        Delivery &amp; Test History ({{ $directMessages->total() }})
     </a>
 </div>
 
-<!-- Filters -->
-<div class="th-card th-mb-3">
-    <div class="th-card-body">
-        <form method="GET" action="{{ route('communications.index') }}" class="th-row" style="gap:12px;">
-            <input type="text" name="search" value="{{ request('search') }}" class="th-input" style="max-width:260px;" placeholder="Search subject...">
-            <select name="company_id" class="th-select" style="max-width:220px;">
-                <option value="">All Companies</option>
-                @foreach($companies as $c)
-                    <option value="{{ $c->id }}" {{ (string)request('company_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->name }}</option>
-                @endforeach
-            </select>
-            <select name="channel" class="th-select" style="max-width:160px;">
-                <option value="">All Channels</option>
-                <option value="email" {{ request('channel') === 'email' ? 'selected' : '' }}>Email</option>
-                <option value="whatsapp" {{ request('channel') === 'whatsapp' ? 'selected' : '' }}>WhatsApp</option>
-            </select>
-            <select name="status" class="th-select" style="max-width:180px;">
-                <option value="">All Statuses</option>
-                @foreach(['draft','pending_approval','scheduled','sent','failed','rejected'] as $st)
-                    <option value="{{ $st }}" {{ request('status') === $st ? 'selected' : '' }}>{{ ucfirst(str_replace('_', ' ', $st)) }}</option>
-                @endforeach
-            </select>
-            <button type="submit" class="th-btn th-btn-navy th-btn-sm">Filter</button>
-            <a href="{{ route('communications.index') }}" class="th-btn th-btn-ghost th-btn-sm">Reset</a>
-        </form>
-    </div>
-</div>
-
-<!-- Message Table -->
-<div class="th-card">
-    <div class="th-table-wrap">
-        <table class="th-table">
-            <thead>
-                <tr>
-                    <th>Subject &amp; Audience</th>
-                    <th>Company</th>
-                    <th>Channels</th>
-                    <th>Recipients</th>
-                    <th>Status</th>
-                    <th>Sender &amp; Date</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                @forelse($messages as $msg)
+@if($tab === 'direct')
+    <div class="th-card">
+        <div class="th-card-header">
+            <div>
+                <h3 class="th-card-title">WhatsApp &amp; SMS Delivery History (Individual, Test &amp; Broadcast Items)</h3>
+                <div class="th-card-subtitle">API acceptance shows as <strong>Submitted</strong>. Final delivery/read/failure updates come directly from Meta &amp; SMS provider webhooks.</div>
+            </div>
+        </div>
+        <div class="th-table-wrap">
+            <table class="th-table">
+                <thead>
                     <tr>
-                        <td>
-                            <strong style="color:var(--navy-900);">{{ $msg->subject }}</strong>
-                            <div class="th-text-muted" style="font-size:11.5px;">
-                                Audience: {{ ucfirst($msg->audience_type) }}
-                                @if($msg->require_acknowledgement) · <strong>Acknowledgement Required</strong> @endif
-                            </div>
-                        </td>
-                        <td><span class="th-badge th-badge-neutral">{{ $msg->company?->short_name ?? 'GROUP-WIDE' }}</span></td>
-                        <td>
-                            @foreach($msg->channels ?? [] as $ch)
-                                <span class="th-badge th-badge-info" style="font-size:10.5px;">{{ strtoupper($ch) }}</span>
-                            @endforeach
-                        </td>
-                        <td class="tabular">
-                            <strong>{{ $msg->recipients_count ?: $msg->total_recipients }}</strong>
-                            @if($msg->require_acknowledgement && $msg->recipients_count > 0)
-                                <div class="th-text-muted" style="font-size:11px;">{{ $msg->acknowledged_count }}/{{ $msg->recipients_count }} ack.</div>
-                            @endif
-                        </td>
-                        <td>
-                            @php
-                                $mCls = match($msg->status) {
-                                    'sent' => 'th-badge-success',
-                                    'pending_approval', 'scheduled' => 'th-badge-warning',
-                                    'rejected', 'failed' => 'th-badge-danger',
-                                    default => 'th-badge-neutral',
-                                };
-                            @endphp
-                            <span class="th-badge {{ $mCls }}">{{ ucfirst(str_replace('_', ' ', $msg->status)) }}</span>
-                        </td>
-                        <td style="font-size:12px;">
-                            <div>{{ $msg->sender?->name }}</div>
-                            <div class="th-text-muted tabular">{{ ($msg->sent_at ?? $msg->scheduled_at ?? $msg->created_at)?->format('d M Y, H:i') }}</div>
-                        </td>
-                        <td>
-                            <div class="th-row" style="gap:6px;">
-                                @if(in_array($msg->status, ['draft', 'pending_approval', 'scheduled']))
-                                    @perm('communications.approve')
-                                        <form method="POST" action="{{ route('communications.approve', $msg->id) }}">
-                                            @csrf
-                                            <button type="submit" class="th-btn th-btn-success th-btn-sm">Approve &amp; Send</button>
-                                        </form>
-                                        <form method="POST" action="{{ route('communications.reject', $msg->id) }}">
-                                            @csrf
-                                            <button type="submit" class="th-btn th-btn-danger th-btn-sm">Reject</button>
-                                        </form>
-                                    @endperm
-                                @endif
-                                @if($msg->require_acknowledgement)
-                                    <a href="{{ route('communications.acknowledgements', ['message_id' => $msg->id]) }}" class="th-btn th-btn-secondary th-btn-sm">Track Ack</a>
-                                @endif
-                            </div>
-                        </td>
+                        <th>Date (WAT)</th>
+                        <th>Recipient</th>
+                        <th>Channel</th>
+                        <th>Type</th>
+                        <th>Message</th>
+                        <th>Status</th>
+                        <th>Failure Reason / Ref</th>
                     </tr>
-                @empty
-                    <tr><td colspan="7" class="th-empty">No messages found.</td></tr>
-                @endforelse
-            </tbody>
-        </table>
+                </thead>
+                <tbody>
+                    @forelse($directMessages as $dm)
+                        <tr>
+                            <td class="tabular" style="white-space:nowrap;">{{ $dm->created_at->format('d M Y, H:i') }}</td>
+                            <td>
+                                @if($dm->person)
+                                    <a href="{{ route('employees.show', $dm->person_id) }}" style="font-weight:600;">{{ $dm->person->full_name }}</a>
+                                @else
+                                    <strong>{{ $dm->recipient_address }}</strong>
+                                @endif
+                                <div class="th-text-muted tabular" style="font-size:11.5px;">{{ $dm->recipient_address }}</div>
+                            </td>
+                            <td><span class="th-badge th-badge-info">{{ strtoupper($dm->channel) }}</span></td>
+                            <td>
+                                @if($dm->is_test)
+                                    <span class="th-badge th-badge-warning">Test</span>
+                                @elseif($dm->message_id)
+                                    <span class="th-badge th-badge-neutral">Broadcast</span>
+                                @else
+                                    <span class="th-badge th-badge-neutral">Direct</span>
+                                @endif
+                            </td>
+                            <td style="max-width:260px;">{{ \Illuminate\Support\Str::limit($dm->body, 90) }}</td>
+                            <td>
+                                @php
+                                    $dCls = match($dm->status) {
+                                        'delivered', 'read' => 'th-badge-success',
+                                        'submitted', 'sent' => 'th-badge-info',
+                                        'failed' => 'th-badge-danger',
+                                        default => 'th-badge-warning',
+                                    };
+                                @endphp
+                                <span class="th-badge {{ $dCls }}">{{ ucfirst($dm->status) }}</span>
+                            </td>
+                            <td style="font-size:12px;">
+                                @if($dm->failure_reason)
+                                    <span style="color:#991B1B;">{{ $dm->failure_reason }}</span>
+                                @else
+                                    <span class="th-text-muted">{{ $dm->provider_message_id ? \Illuminate\Support\Str::limit($dm->provider_message_id, 22) : ($dm->provider ?? '—') }}</span>
+                                @endif
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="7" class="th-empty">No WhatsApp or SMS messages sent yet. Open a staff profile to send a test message, or click New Message.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+        <div style="padding:12px 20px;">{{ $directMessages->links() }}</div>
     </div>
-    <div style="padding:12px 20px;">{{ $messages->links() }}</div>
-</div>
+@else
+    <div class="th-card">
+        <div class="th-card-header">
+            <h3 class="th-card-title">Group Broadcasts</h3>
+            <form method="GET" action="{{ route('communications.index') }}" class="th-row" style="gap:8px;">
+                <select name="company_id" class="th-select" style="width:auto;min-height:32px;height:32px;padding:4px 8px;">
+                    <option value="">All Companies</option>
+                    @foreach($companies as $c)
+                        <option value="{{ $c->id }}" {{ (string)request('company_id') === (string)$c->id ? 'selected' : '' }}>{{ $c->name }}</option>
+                    @endforeach
+                </select>
+                <select name="channel" class="th-select" style="width:auto;min-height:32px;height:32px;padding:4px 8px;">
+                    <option value="">All Channels</option>
+                    <option value="whatsapp" {{ request('channel') === 'whatsapp' ? 'selected' : '' }}>WhatsApp</option>
+                    <option value="sms" {{ request('channel') === 'sms' ? 'selected' : '' }}>SMS</option>
+                    <option value="email" {{ request('channel') === 'email' ? 'selected' : '' }}>Email</option>
+                </select>
+                <button type="submit" class="th-btn th-btn-navy th-btn-sm">Filter</button>
+            </form>
+        </div>
+        <div class="th-table-wrap">
+            <table class="th-table">
+                <thead>
+                    <tr>
+                        <th>Subject</th>
+                        <th>Company</th>
+                        <th>Channels</th>
+                        <th>Recipients</th>
+                        <th>Status</th>
+                        <th>Date</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse($messages as $msg)
+                        <tr>
+                            <td>
+                                <strong>{{ $msg->subject }}</strong>
+                                <div class="th-text-muted" style="font-size:11.5px;">{{ ucfirst($msg->audience_type) }}</div>
+                            </td>
+                            <td>{{ $msg->company?->code ?? 'ALL' }}</td>
+                            <td>
+                                @foreach($msg->channels ?? [] as $ch)
+                                    <span class="th-badge th-badge-info" style="font-size:10.5px;">{{ strtoupper($ch) }}</span>
+                                @endforeach
+                            </td>
+                            <td class="tabular"><strong>{{ $msg->recipients_count ?: $msg->total_recipients }}</strong></td>
+                            <td>
+                                @php
+                                    $mCls = match($msg->status) {
+                                        'sent' => 'th-badge-success',
+                                        'pending_approval', 'scheduled', 'partially_failed' => 'th-badge-warning',
+                                        'rejected', 'failed' => 'th-badge-danger',
+                                        default => 'th-badge-neutral',
+                                    };
+                                @endphp
+                                <span class="th-badge {{ $mCls }}">{{ ucfirst(str_replace('_', ' ', $msg->status)) }}</span>
+                            </td>
+                            <td class="tabular th-text-muted">{{ ($msg->sent_at ?? $msg->scheduled_at ?? $msg->created_at)?->format('d M Y, H:i') }}</td>
+                            <td>
+                                <div class="th-row" style="gap:6px;">
+                                    @if(in_array($msg->status, ['draft', 'pending_approval', 'scheduled']))
+                                        @perm('communications.approve')
+                                            <form method="POST" action="{{ route('communications.approve', $msg->id) }}" onsubmit="return confirm('Send this broadcast to {{ $msg->total_recipients }} recipient(s)?');">
+                                                @csrf
+                                                <button type="submit" class="th-btn th-btn-success th-btn-sm">Send Now</button>
+                                            </form>
+                                        @endperm
+                                    @endif
+                                    <a href="{{ route('communications.index', ['tab' => 'direct']) }}" class="th-btn th-btn-secondary th-btn-sm">Delivery Log</a>
+                                </div>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="7" class="th-empty">No group broadcasts yet. Click <strong>New Message</strong> to send a WhatsApp or SMS broadcast.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+        <div style="padding:12px 20px;">{{ $messages->links() }}</div>
+    </div>
+@endif
 @endsection

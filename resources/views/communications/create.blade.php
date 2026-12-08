@@ -1,42 +1,31 @@
 @extends('layouts.app')
 
-@section('title', 'Compose Message')
-@section('page_title', 'Message Composer')
+@section('title', 'Send Message')
+@section('page_title', 'Send Message')
 @section('breadcrumbs')
-    <a href="{{ route('communications.index') }}">Communications</a> <span>/</span> <span>Compose</span>
+    <a href="{{ route('communications.index') }}">Messages</a> <span>/</span> <span>New Message</span>
 @endsection
 
 @section('content')
 <div class="th-grid th-grid-sidebar" style="align-items:start;">
-    <!-- Composer Form -->
     <form method="POST" action="{{ route('communications.store') }}" enctype="multipart/form-data" class="th-card" id="composer-form">
         @csrf
+        <input type="hidden" name="idempotency_key" value="{{ $idempotencyKey }}">
+
         <div class="th-card-header">
             <div>
-                <h2 class="th-card-title">Compose Internal Announcement</h2>
-                <div class="th-card-subtitle">Target verified staff from the central database across WhatsApp and Email.</div>
+                <h2 class="th-card-title">Compose WhatsApp / SMS Message</h2>
+                <div class="th-card-subtitle">Select company, recipients, and channel. Multi-recipient sends ask for confirmation to prevent accidental broadcasts.</div>
             </div>
         </div>
+
         <div class="th-card-body th-stack">
             <div class="th-form-grid">
                 <div class="th-field">
-                    <label class="th-label">Audience Scope *</label>
-                    <select name="audience_type" id="audience-type" class="th-select" required>
-                        @if($currentUser->isGroupScoped())
-                            <option value="group">Group-Wide (All Companies)</option>
-                        @endif
-                        <option value="company">Individual Company</option>
-                        <option value="department">Specific Department</option>
-                        <option value="selected">Selected Employees</option>
-                        <option value="individual">Individual Recipient</option>
-                    </select>
-                </div>
-
-                <div class="th-field" id="field-company">
-                    <label class="th-label">Company Branding / Target</label>
+                    <label class="th-label">1. Select Company</label>
                     <select name="company_id" id="composer-company" class="th-select">
                         @if($currentUser->isGroupScoped())
-                            <option value="">TEAMHUB Group Identity</option>
+                            <option value="">All Companies (Group-Wide)</option>
                         @endif
                         @foreach($companies as $c)
                             <option value="{{ $c->id }}" data-color="{{ $c->primary_color }}" data-name="{{ $c->name }}">{{ $c->name }}</option>
@@ -44,8 +33,21 @@
                     </select>
                 </div>
 
-                <div class="th-field" id="field-department" style="display:none;">
-                    <label class="th-label">Target Department</label>
+                <div class="th-field">
+                    <label class="th-label">2. Recipient Selection *</label>
+                    <select name="audience_type" id="audience-type" class="th-select" required>
+                        <option value="company">All Staff in Selected Company</option>
+                        @if($currentUser->isGroupScoped())
+                            <option value="group">All Staff Across All Companies</option>
+                        @endif
+                        <option value="department">Specific Department</option>
+                        <option value="selected">Selected Staff Members</option>
+                        <option value="individual">Single Employee</option>
+                    </select>
+                </div>
+
+                <div class="th-field th-field-full" id="field-department" style="display:none;">
+                    <label class="th-label">Department</label>
                     <select name="department_id" id="composer-department" class="th-select">
                         <option value="">Select department...</option>
                         @foreach($departments as $d)
@@ -55,103 +57,89 @@
                 </div>
 
                 <div class="th-field th-field-full" id="field-people" style="display:none;">
-                    <label class="th-label">Select Recipients</label>
-                    <select name="person_ids[]" id="composer-people" class="th-select" multiple style="min-height:120px;">
-                        @foreach($people as $p)
-                            <option value="{{ $p->id }}">{{ $p->full_name }} — {{ $p->primaryEmployment?->company?->short_name }}</option>
-                        @endforeach
+                    <label class="th-label">Select Employee(s)</label>
+                    <select name="person_ids[]" id="composer-people" class="th-select" multiple style="min-height:130px;">
+                        @forelse($people as $p)
+                            <option value="{{ $p->id }}">{{ $p->full_name }} ({{ $p->primaryEmployment?->company?->code ?? 'Staff' }} · {{ $p->phone_primary }})</option>
+                        @empty
+                            <option disabled>No active staff registered yet — add staff first</option>
+                        @endforelse
                     </select>
-                    <div class="th-help">Hold Ctrl/Cmd to select multiple recipients.</div>
+                    <div class="th-help">Hold Ctrl/Cmd to pick multiple staff.</div>
                 </div>
             </div>
 
-            <!-- Delivery Channels -->
+            <!-- Channel Selection: Independent WhatsApp, SMS, optional Email -->
             <div class="th-field">
-                <label class="th-label">Delivery Channels *</label>
-                <div class="th-row" style="gap:20px;padding:10px 14px;background:var(--bg-subtle);border-radius:8px;border:1px solid var(--border-subtle);">
-                    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;">
-                        <input type="checkbox" name="channels[]" value="email" checked> Email (Transactional SMTP)
+                <label class="th-label">3. Choose Channel(s) *</label>
+                <div class="th-row" style="gap:20px;padding:12px 14px;background:var(--bg-subtle);border-radius:8px;border:1px solid var(--border-subtle);">
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;cursor:pointer;">
+                        <input type="checkbox" name="channels[]" value="whatsapp" checked> WhatsApp (Meta Cloud API)
                     </label>
-                    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;">
-                        <input type="checkbox" name="channels[]" value="whatsapp" checked> WhatsApp (Meta Business Cloud API — Opted-in Only)
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;cursor:pointer;">
+                        <input type="checkbox" name="channels[]" value="sms"> SMS (Configured SMS Gateway)
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;cursor:pointer;">
+                        <input type="checkbox" name="channels[]" value="email"> Email (Optional SMTP)
                     </label>
                 </div>
             </div>
 
             <div class="th-field">
-                <label class="th-label">Message Subject *</label>
-                <input type="text" name="subject" id="composer-subject" class="th-input" required placeholder="e.g. Updated Safety Compliance Guidelines for Q4">
+                <label class="th-label">4. Subject / Heading *</label>
+                <input type="text" name="subject" id="composer-subject" class="th-input" required placeholder="e.g. Shift Schedule Update">
             </div>
 
             <div class="th-field">
-                <div class="th-between">
-                    <label class="th-label">Message Body (Rich Text) *</label>
-                    <div class="th-row" style="gap:4px;">
-                        <button type="button" class="th-btn th-btn-secondary th-btn-sm" onclick="wrapTag('strong')"><b>B</b></button>
-                        <button type="button" class="th-btn th-btn-secondary th-btn-sm" onclick="wrapTag('em')"><i>I</i></button>
-                        <button type="button" class="th-btn th-btn-secondary th-btn-sm" onclick="wrapTag('p')">Paragraph</button>
-                    </div>
-                </div>
-                <textarea name="body_html" id="composer-body" class="th-textarea" rows="7" required placeholder="<p>Dear Colleagues,</p><p>Write your official announcement here...</p>"></textarea>
+                <label class="th-label">5. Message *</label>
+                <textarea name="body_html" id="composer-body" class="th-textarea" rows="5" required placeholder="Write a clear, concise message..."></textarea>
             </div>
 
             <div class="th-form-grid">
                 <div class="th-field">
-                    <label class="th-label">Attachment (Private Storage, Optional)</label>
-                    <input type="file" name="attachment" class="th-input" accept=".pdf,.doc,.docx,.xlsx,.png,.jpg,.jpeg">
-                </div>
-                <div class="th-field">
-                    <label class="th-label">Schedule Send Time (WAT, Optional)</label>
+                    <label class="th-label">Schedule For Later (Optional, WAT)</label>
                     <input type="datetime-local" name="scheduled_at" class="th-input">
+                </div>
+                <div class="th-field" style="justify-content:flex-end;">
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:8px 0;">
+                        <input type="checkbox" name="require_acknowledgement" value="1">
+                        Require click-to-acknowledge (Email)
+                    </label>
                 </div>
             </div>
 
-            <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:10px 12px;background:var(--info-bg);border:1px solid var(--info-border);border-radius:8px;color:var(--info-text);">
-                <input type="checkbox" name="require_acknowledgement" value="1" id="composer-ack">
-                Require Staff Click-to-Acknowledge Compliance Tracking
-            </label>
-
             <div class="th-row" style="justify-content:flex-end;margin-top:8px;">
-                <button type="submit" name="submit_action" value="draft" class="th-btn th-btn-secondary">Save as Draft</button>
+                <button type="submit" name="submit_action" value="draft" class="th-btn th-btn-secondary">Save Draft</button>
                 <button type="submit" name="submit_action" value="schedule" class="th-btn th-btn-navy">Schedule</button>
-                <button type="submit" name="submit_action" value="submit_approval" class="th-btn th-btn-primary">Submit for Approval</button>
+                <button type="submit" name="submit_action" value="send_now" id="btn-send-now" class="th-btn th-btn-primary">
+                    <i data-lucide="send"></i> Send Now
+                </button>
             </div>
         </div>
     </form>
 
-    <!-- Right Column: Live Audience Count + Live Message Preview -->
+    <!-- Live Recipient Count & Preview -->
     <div class="th-stack">
         <div class="th-card">
-            <div class="th-card-header">
-                <h3 class="th-card-title">Live Recipient Count (Database)</h3>
-            </div>
+            <div class="th-card-header"><h3 class="th-card-title">Recipient Count (Database)</h3></div>
             <div class="th-card-body">
                 <div style="display:flex;align-items:baseline;gap:8px;">
-                    <span id="aud-count" class="tabular" style="font-size:32px;font-weight:800;color:var(--navy-900);">—</span>
-                    <span class="th-text-muted">intended staff recipients</span>
+                    <span id="aud-count" class="tabular" style="font-size:32px;font-weight:800;color:var(--navy-900);">0</span>
+                    <span class="th-text-muted">matched staff</span>
                 </div>
-                <div class="th-row th-mt-2" style="gap:10px;">
-                    <span class="th-badge th-badge-info">Email Opted-In: <strong id="aud-email">—</strong></span>
-                    <span class="th-badge th-badge-success">WhatsApp Opted-In: <strong id="aud-wa">—</strong></span>
+                <div class="th-row th-mt-2" style="gap:8px;">
+                    <span class="th-badge th-badge-success">WhatsApp Opted-In: <strong id="aud-wa">0</strong></span>
+                    <span class="th-badge th-badge-info">SMS Permitted: <strong id="aud-sms">0</strong></span>
                 </div>
                 <div id="aud-sample" class="th-mt-2 th-text-muted" style="font-size:12px;"></div>
             </div>
         </div>
 
         <div class="th-card">
-            <div class="th-card-header"><h3 class="th-card-title">Live Branded Message Preview</h3></div>
-            <div class="th-card-body" style="padding:0;overflow:hidden;">
-                <div id="preview-header" style="background:#0F1F3D;color:#FFFFFF;padding:16px 18px;">
-                    <div id="preview-company" style="font-weight:700;font-size:14px;">TEAMHUB Group Announcement</div>
-                    <div style="font-size:10px;opacity:0.8;letter-spacing:0.08em;">SOL-TAYLOR INVESTMENTS | MEAT CONNOISSEUR | WARE LOG</div>
-                </div>
-                <div style="padding:18px;">
-                    <div id="preview-subject" style="font-size:16px;font-weight:700;color:var(--navy-900);margin-bottom:10px;">Message subject preview...</div>
-                    <div id="preview-body" style="font-size:13.5px;color:var(--text-secondary);line-height:1.6;">Message body preview will update as you type.</div>
-                    <div id="preview-ack-box" style="display:none;margin-top:14px;padding:12px;background:var(--info-bg);border:1px solid var(--info-border);border-radius:6px;font-size:12px;color:var(--info-text);">
-                        <strong>Compliance Action:</strong> Staff will receive a tracked <em>Acknowledge Receipt</em> button.
-                    </div>
-                </div>
+            <div class="th-card-header"><h3 class="th-card-title">Message Preview</h3></div>
+            <div class="th-card-body">
+                <div id="preview-subject" style="font-weight:700;font-size:15px;color:var(--navy-900);margin-bottom:8px;">Subject preview...</div>
+                <div id="preview-body" style="font-size:13.5px;color:var(--text-secondary);white-space:pre-line;line-height:1.55;">Your message text will appear here.</div>
             </div>
         </div>
     </div>
@@ -160,6 +148,7 @@
 
 @push('scripts')
 <script>
+let currentRecipientCount = 0;
 const typeEl = document.getElementById('audience-type');
 const coEl = document.getElementById('composer-company');
 const deptEl = document.getElementById('composer-department');
@@ -182,36 +171,32 @@ async function fetchAudienceCount() {
     try {
         const res = await fetch('{{ route('communications.audience-preview') }}?' + params.toString(), { headers: { Accept: 'application/json' } });
         const d = await res.json();
-        document.getElementById('aud-count').textContent = d.count;
-        document.getElementById('aud-email').textContent = d.email_opted_in;
-        document.getElementById('aud-wa').textContent = d.whatsapp_opted_in;
-        document.getElementById('aud-sample').innerHTML = d.sample.length
-            ? 'Sample: ' + d.sample.map((s) => `${s.name} (${s.company})`).join(', ')
-            : 'No active staff match the selected audience filter.';
+        currentRecipientCount = d.count || 0;
+        document.getElementById('aud-count').textContent = currentRecipientCount;
+        document.getElementById('aud-wa').textContent = d.whatsapp_opted_in || 0;
+        document.getElementById('aud-sms').textContent = d.sms_opted_in || 0;
+        document.getElementById('aud-sample').textContent = d.sample?.length
+            ? 'Recipients: ' + d.sample.map((s) => s.name).join(', ') + (d.count > d.sample.length ? '…' : '')
+            : 'No active staff matched yet.';
     } catch (e) {}
 }
 
 function updatePreview() {
-    const opt = coEl.selectedOptions[0];
-    document.getElementById('preview-header').style.background = opt?.dataset.color || '#0F1F3D';
-    document.getElementById('preview-company').textContent = opt?.dataset.name || 'TEAMHUB Group Announcement';
-    document.getElementById('preview-subject').textContent = document.getElementById('composer-subject').value || 'Message subject preview...';
-    document.getElementById('preview-body').innerHTML = document.getElementById('composer-body').value || 'Message body preview will update as you type.';
-    document.getElementById('preview-ack-box').style.display = document.getElementById('composer-ack').checked ? 'block' : 'none';
+    document.getElementById('preview-subject').textContent = document.getElementById('composer-subject').value || 'Subject preview...';
+    document.getElementById('preview-body').textContent = document.getElementById('composer-body').value || 'Your message text will appear here.';
 }
 
-function wrapTag(tag) {
-    const ta = document.getElementById('composer-body');
-    const s = ta.selectionStart, e = ta.selectionEnd;
-    const sel = ta.value.substring(s, e) || 'text';
-    ta.setRangeText(`<${tag}>${sel}</${tag}>`, s, e, 'end');
-    updatePreview();
-}
+[typeEl, coEl, deptEl, peopleEl].forEach((el) => el?.addEventListener('change', syncAudienceFields));
+['composer-subject', 'composer-body'].forEach((id) => document.getElementById(id)?.addEventListener('input', updatePreview));
 
-[typeEl, coEl, deptEl, peopleEl].forEach((el) => el?.addEventListener('change', () => { syncAudienceFields(); updatePreview(); }));
-['composer-subject', 'composer-body', 'composer-ack'].forEach((id) => {
-    document.getElementById(id)?.addEventListener('input', updatePreview);
-    document.getElementById(id)?.addEventListener('change', updatePreview);
+// Require explicit confirmation before sending to multiple recipients
+document.getElementById('composer-form')?.addEventListener('submit', (e) => {
+    const submitter = e.submitter;
+    if (submitter && submitter.value === 'send_now' && currentRecipientCount > 1) {
+        if (!confirm(`Confirm sending this message now to ${currentRecipientCount} staff recipients?`)) {
+            e.preventDefault();
+        }
+    }
 });
 
 document.addEventListener('DOMContentLoaded', () => { syncAudienceFields(); updatePreview(); });

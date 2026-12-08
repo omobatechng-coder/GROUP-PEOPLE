@@ -1,27 +1,35 @@
 # TEAMHUB — Administrator Guide
 
-## 1. Brand & Multi-Company Structure
-TEAMHUB serves **Sol-Taylor Investments Limited**, **Meat Connoisseur Nigeria**, and **WARE LOG CO LTD** under one unified portal while preserving strict company-level data separation.
-- **Group-Level Administrators** can switch between *All Group Companies* and any individual company using the persistent **Company Context** selector in the left sidebar.
-- **Company-Level Administrators & HR Officers** are strictly locked on the server side to their assigned company.
+## 1. Sole Owner Control & Navigation
+TEAMHUB serves **SOL-TAYLOR INVESTMENTS LIMITED**, **MEAT CONNOISSEUR NIGERIA**, and **WARE LOG CO LTD** under one unified portal with strict server-side company isolation.
+
+The main navigation is intentionally streamlined to five items:
+- **Overview** — Live headcount across the 3 companies, upcoming birthdays, recent additions, recent messages, and pending approvals.
+- **Staff** — Central employee directory, Add Staff, employee profiles, multi-company assignments, and direct WhatsApp/SMS messaging.
+- **Messages** — Group Broadcasts composer and Delivery & Test History log.
+- **More** — Secondary modules (Birthdays, Greeting Card Studio, Onboarding, Documents, Leave, Training, Performance, Recognition, Feedback, Offboarding, Calendar, Reports, Companies, Users & Access).
+- **Settings** — Integration Status dashboard, WhatsApp API, SMS Gateway, Email (SMTP), NDPA Privacy & Retention Policies, Audit Logs, and Database Backups.
+
+Only the sole administrator created during `/setup` can sign in until you deliberately invite additional users under **More → Users & Access**.
 
 ## 2. Managing Staff & Multi-Company Assignments
-1. Navigate to **Staff Directory → Add Staff**.
-2. Complete personal details once. To assign the employee to more than one company, click **+ Add Another Company Assignment**.
-3. Both employment records share a single central `Person` profile — birthdays, NIN, NITF, and communication preferences are never duplicated.
-4. Only tick **Provision Portal Login Account** for staff who need portal access. All other staff remain managed centrally and receive approved WhatsApp/Email communications.
+1. Go to **Staff → Add Staff**.
+2. Enter the employee's full name, company, optional department, job title, employment date, status, phone number, WhatsApp number, SMS number, optional email, and optional date of birth.
+3. To assign the same person to another group company, click **+ Add Company Assignment** — personal details are stored once without duplication.
+4. Adding an employee **never** automatically creates a portal login account.
+5. Company staff IDs are generated automatically if left blank.
 
-## 3. Birthday Approval Governance
-- Every morning at 06:30 WAT (or manually via **Birthday Centre → Scan Birthdays**), TEAMHUB drafts upcoming birthday greetings in `Pending Approval` status.
-- Navigate to **Birthday Approvals** to edit wording, adjust dispatch schedules, preview/export corporate greeting cards via **Greeting Card Studio**, and click **Approve Greeting**.
-- Unapproved greetings are hard-blocked at the service layer and can never be sent.
+## 3. Direct & Group Messaging (WhatsApp & SMS)
+- **Test Messaging**: Open any employee profile and click **Send WhatsApp Test** or **Send SMS Test**. The pre-filled test message (`"Hello {Staff Name}, this is a test message from TEAMHUB. Your staff profile has been added successfully."`) can be edited before sending.
+- **Direct Messaging**: Click **Send WhatsApp Message** or **Send SMS** on the employee profile to send a real individual message.
+- **Group Broadcasts**: Open **Messages → Send Message**, select company/recipients and channels (WhatsApp, SMS, Email), verify the live recipient count and preview, and confirm before dispatching.
+- **Honest Delivery Statuses**: Every message records real states: `pending`, `submitted` (accepted by gateway), `sent`, `delivered`, `read`, or `failed` (with exact failure reason).
 
-## 4. Communications & Policy Acknowledgements
-- Use **Communications → Compose Message** to target Group-wide, Company, Department, or Selected employees.
-- Verify the live database recipient count and WhatsApp/Email opt-in breakdown before submitting.
-- Tick **Require Staff Click-to-Acknowledge** for NDPA policies or mandatory directives, and export compliance reports from **Acknowledgements**.
+## 4. Birthday Approval Governance
+- Open **More → Birthdays** to review upcoming birthdays.
+- Every birthday greeting starts in `Pending Approval` status and is strictly blocked from dispatch until explicitly approved by management.
 
 ## 5. NDPA / GAID & Nigeria Labour Act Compliance
 - Enable **TOTP Multi-Factor Authentication** under your profile menu → **MFA & Security**.
-- Review Data Subject Requests under **Settings → NDPA Privacy & Breaches**. Erasure requests for exited employees are automatically blocked until 3 years post-termination per the Nigeria Labour Act.
-- Log any suspected security incident immediately in the **Breach Incident Register** to activate the 72-hour NDPC reporting clock.
+- Review the **Record-Category Retention Schedule** under **Settings → NDPA & Retention**: statutory employment/wage records follow Section 75 of the Nigeria Labour Act (3-year retention), while consent-based NDPA records (marketing/WhatsApp opt-ins, portraits, feedback) may be erased immediately upon request.
+- Check **Settings → Integration Status** anytime to verify live WhatsApp, SMS, Database, and SMTP readiness.

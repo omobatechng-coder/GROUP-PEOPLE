@@ -1,7 +1,7 @@
 // TEAMHUB Safe Service Worker
 // SECURITY: Caches ONLY public non-sensitive static UI assets (CSS, JS, SVG logos).
 // NEVER caches authenticated HTML pages, private HR documents, employee directories, or API responses.
-const CACHE_NAME = 'teamhub-static-v2';
+const CACHE_NAME = 'teamhub-static-v3';
 const STATIC_ASSETS = [
   '/vendor/chart.umd.min.js',
   '/vendor/lucide.min.js',

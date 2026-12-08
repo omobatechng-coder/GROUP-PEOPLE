@@ -8,115 +8,157 @@ use App\Models\CalendarEvent;
 use App\Models\Celebration;
 use App\Models\Company;
 use App\Models\DataSubjectRequest;
+use App\Models\DirectMessage;
 use App\Models\Document;
+use App\Models\Employment;
+use App\Models\EmploymentMovement;
 use App\Models\FeedbackSubmission;
 use App\Models\LeaveBalance;
 use App\Models\LeaveRequest;
 use App\Models\Message;
 use App\Models\OffboardingCase;
 use App\Models\OnboardingTask;
-use App\Models\PerformanceCycle;
+use App\Models\PerformanceReview;
 use App\Models\Person;
 use App\Models\ProfileChangeRequest;
 use App\Models\Recognition;
-use App\Models\Role;
 use App\Models\TrainingRecord;
 use App\Models\User;
-use App\Models\UserRoleAssignment;
+use App\Services\BackupService;
 use App\Services\RetentionService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 
 class PurgeDemoDataCommand extends Command
 {
     protected $signature = 'teamhub:purge-demo
-                            {--admin-email= : Production Group Super Administrator email to create}
-                            {--admin-name=Group Super Administrator : Name for the production Group Super Administrator}
-                            {--admin-password= : Strong unique password (min 12 chars) for the production Super Admin}
-                            {--keep-companies : Preserve the three company records (marking is_demo=false) while purging all demo staff and accounts}
-                            {--force : Required confirmation flag to execute destructive demo purge}';
+                            {--dry-run : Inspect demo records that would be removed without modifying the database}
+                            {--force : Execute backup + safe removal of demonstration records only}';
 
-    protected $description = 'Safely remove all TEAMHUB demo accounts, shared demo passwords, and demo staff records prior to production go-live';
+    protected $description = 'Safely back up the database, identify demonstration records, and remove ONLY fictional demo staff/accounts while preserving genuine staff, companies, and settings';
 
-    public function handle(): int
+    public function handle(BackupService $backups): int
     {
+        // Step 1: Identify strictly demo records (never blindly truncating genuine production tables)
+        $demoPersonIds = Person::where('is_demo', true)
+            ->orWhere('work_email', 'like', '%@teamhub.ng')
+            ->orWhere('work_email', 'like', '%-demo.ng')
+            ->orWhere('personal_email', 'like', '%-demo.ng')
+            ->pluck('id')
+            ->all();
+
+        $genuinePersonCount = Person::whereNotIn('id', $demoPersonIds)->count();
+
+        $demoUserIds = User::whereIn('person_id', $demoPersonIds)
+            ->orWhere('email', 'like', '%@teamhub.ng')
+            ->orWhere('email', 'like', '%-demo.ng')
+            ->pluck('id')
+            ->all();
+
+        $genuineUserCount = User::whereNotIn('id', $demoUserIds)->count();
+
+        $this->info('--- TEAMHUB Safe Demo Cleanup Audit ---');
+        $this->line('Demo staff identified for removal: '.count($demoPersonIds));
+        $this->line('Demo login accounts identified for removal: '.count($demoUserIds));
+        $this->line("Genuine staff preserved (untouched): {$genuinePersonCount}");
+        $this->line("Genuine login accounts preserved (untouched): {$genuineUserCount}");
+
+        if ($this->option('dry-run')) {
+            $this->info('Dry run complete. No database changes were made.');
+
+            return self::SUCCESS;
+        }
+
         if (! $this->option('force')) {
-            $this->error('Refusing to purge demo data without --force. Review options with --help.');
+            $this->error('Add --force to create a backup and remove the identified demonstration records.');
 
             return self::FAILURE;
         }
 
-        $adminEmail = $this->option('admin-email');
-        $adminPass = $this->option('admin-password');
-        if ($adminEmail && (! $adminPass || strlen((string) $adminPass) < 12)) {
-            $this->error('Production --admin-password must be at least 12 characters long.');
+        // Step 2: Mandatory pre-cleanup backup
+        $bk = $backups->runBackup(null);
+        if ($bk->status !== 'completed') {
+            $this->error("Aborting cleanup: pre-cleanup backup failed ({$bk->notes}).");
 
             return self::FAILURE;
         }
+        $this->info("Pre-cleanup backup created: {$bk->filename} ({$bk->file_size} bytes)");
 
-        DB::transaction(function () use ($adminEmail, $adminPass) {
-            // Remove all demo transactional data
-            Message::query()->delete();
-            Celebration::query()->delete();
-            OnboardingTask::query()->delete();
-            OffboardingCase::query()->delete();
-            Document::query()->delete();
-            LeaveRequest::query()->delete();
-            LeaveBalance::query()->delete();
-            TrainingRecord::query()->delete();
-            PerformanceCycle::query()->delete();
-            Recognition::query()->delete();
-            FeedbackSubmission::query()->delete();
-            CalendarEvent::query()->delete();
-            ProfileChangeRequest::query()->delete();
-            DataSubjectRequest::query()->delete();
-            BreachIncident::query()->delete();
+        // Step 3: Remove ONLY demonstration records & dependent records cleanly
+        DB::transaction(function () use ($demoPersonIds, $demoUserIds) {
+            if (! empty($demoPersonIds)) {
+                $empIds = Employment::whereIn('person_id', $demoPersonIds)->pluck('id')->all();
 
-            // Remove all demo people and all seeded demo user accounts
-            $demoPersonIds = Person::where('is_demo', true)->pluck('id');
-            User::whereIn('person_id', $demoPersonIds)
-                ->orWhere('email', 'like', '%@teamhub.ng')
-                ->delete();
-            Person::whereIn('id', $demoPersonIds)->delete();
+                OnboardingTask::whereIn('employment_id', $empIds)->delete();
+                OffboardingCase::whereIn('person_id', $demoPersonIds)->delete();
+                LeaveRequest::whereIn('person_id', $demoPersonIds)->delete();
+                LeaveBalance::whereIn('person_id', $demoPersonIds)->delete();
+                TrainingRecord::whereIn('person_id', $demoPersonIds)->delete();
+                PerformanceReview::whereIn('person_id', $demoPersonIds)->delete();
+                Recognition::whereIn('person_id', $demoPersonIds)->delete();
+                Celebration::whereIn('person_id', $demoPersonIds)->delete();
+                DirectMessage::whereIn('person_id', $demoPersonIds)->delete();
+                FeedbackSubmission::whereIn('person_id', $demoPersonIds)
+                    ->orWhere('subject', 'Confidential WorkplaceErgonomics & Cold-Room Jacket Replacement')
+                    ->delete();
+                ProfileChangeRequest::whereIn('person_id', $demoPersonIds)->delete();
+                DataSubjectRequest::whereIn('person_id', $demoPersonIds)->delete();
+                EmploymentMovement::whereIn('person_id', $demoPersonIds)->delete();
 
-            if ($this->option('keep-companies')) {
-                Company::where('is_demo', true)->update(['is_demo' => false]);
-            } else {
-                Company::where('is_demo', true)->delete();
+                // Remove private files uploaded strictly for demo people
+                $demoDocs = Document::whereIn('person_id', $demoPersonIds)->get();
+                foreach ($demoDocs as $doc) {
+                    if ($doc->file_path) {
+                        Storage::disk('local')->delete($doc->file_path);
+                    }
+                    $doc->delete();
+                }
+
+                Employment::whereIn('person_id', $demoPersonIds)->delete();
+                Person::whereIn('id', $demoPersonIds)->delete();
             }
 
-            // Ensure default Labour Act s. 75 + NDPA retention policies remain present
+            if (! empty($demoUserIds)) {
+                Message::whereIn('sender_id', $demoUserIds)->delete();
+                CalendarEvent::whereIn('created_by', $demoUserIds)->delete();
+                BreachIncident::where('title', 'like', 'DEMO%')->orWhereIn('reported_by', $demoUserIds)->delete();
+                AuditLog::whereIn('user_id', $demoUserIds)->delete();
+                User::whereIn('id', $demoUserIds)->delete();
+            }
+
+            if (Person::count() === 0) {
+                DB::table('performance_cycles')
+                    ->where('name', '2026 Annual Group Performance Appraisal')
+                    ->delete();
+                FeedbackSubmission::where('subject', 'Confidential WorkplaceErgonomics & Cold-Room Jacket Replacement')->delete();
+            }
+
+            // Clean demo markers from the 3 genuine companies without deleting them
+            Company::whereIn('code', ['STI', 'MCN', 'WLG'])->update([
+                'is_demo' => false,
+            ]);
+            Company::where('registration_number', 'like', '%(DEMO)%')->update([
+                'registration_number' => null,
+                'email' => null,
+                'phone' => null,
+                'address' => null,
+                'admin_name' => null,
+                'communication_sender_email' => null,
+            ]);
+
             RetentionService::seedDefaults();
 
-            // Provision clean production Group Super Administrator if requested
-            if ($adminEmail && $adminPass) {
-                $superRole = Role::where('slug', 'group_super_admin')->firstOrFail();
-                $admin = User::create([
-                    'name' => (string) $this->option('admin-name'),
-                    'email' => $adminEmail,
-                    'password' => Hash::make((string) $adminPass),
-                    'status' => 'active',
-                    'email_verified_at' => now(),
-                    'session_timeout_minutes' => 30,
-                ]);
-                UserRoleAssignment::create([
-                    'user_id' => $admin->id,
-                    'role_id' => $superRole->id,
-                    'company_id' => null,
-                ]);
-            }
-
             AuditLog::create([
-                'action' => 'system.demo_purged',
+                'action' => 'system.demo_cleanup',
                 'entity_type' => 'System',
-                'description' => 'Purged all demonstration accounts, shared credentials, and sample staff records for production cutover.',
+                'description' => 'Safely removed '.count($demoPersonIds).' demo staff record(s) and '.count($demoUserIds).' demo account(s) after automated backup.',
                 'ip_address' => '127.0.0.1',
                 'created_at' => now(),
             ]);
         });
 
-        $this->info('Demo purge completed cleanly. Set TEAMHUB_DEMO_MODE=false in .env before going live.');
+        $this->info('Verification: remaining demo staff = '.Person::where('is_demo', true)->count().', total users = '.User::count().', preserved companies = '.Company::count());
 
         return self::SUCCESS;
     }

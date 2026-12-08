@@ -25,11 +25,6 @@
                     <div class="th-label" style="margin-bottom:4px;">Manual Setup Secret Key</div>
                     <code style="font-size:15px;font-weight:700;letter-spacing:0.12em;color:var(--navy-900);word-break:break-all;">{{ $secret }}</code>
                     <div class="th-help" style="margin-top:6px;">Provisioning URI: <span style="word-break:break-all;">{{ $uri }}</span></div>
-                    @if($demoCurrentCode)
-                        <div class="th-alert th-alert-info" style="margin:12px 0 0;">
-                            <div><strong>Demo Helper:</strong> Current live TOTP code for testing: <code style="font-size:15px;font-weight:700;">{{ $demoCurrentCode }}</code></div>
-                        </div>
-                    @endif
                 </div>
 
                 <form method="POST" action="{{ route('mfa.enable') }}" class="th-stack">

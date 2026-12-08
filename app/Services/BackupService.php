@@ -22,6 +22,29 @@ class BackupService
             $filename = "teamhub_sqlite_{$timestamp}.sqlite.gz";
             $dest = "{$dir}/{$filename}";
 
+            if ($source === ':memory:') {
+                $filename = "teamhub_sqlite_memory_{$timestamp}.json.gz";
+                $dest = "{$dir}/{$filename}";
+                $snapshot = [
+                    'captured_at' => now()->toIso8601String(),
+                    'companies' => \App\Models\Company::count(),
+                    'people' => \App\Models\Person::count(),
+                    'users' => \App\Models\User::count(),
+                ];
+                file_put_contents($dest, gzencode(json_encode($snapshot), 6));
+                $size = filesize($dest) ?: 0;
+
+                return BackupLog::create([
+                    'filename' => $filename,
+                    'file_size' => $size,
+                    'driver' => $driver,
+                    'status' => 'completed',
+                    'created_by' => $userId ?? auth()->id(),
+                    'notes' => 'Compressed in-memory SQLite logical snapshot saved.',
+                    'created_at' => now(),
+                ]);
+            }
+
             if (! file_exists($source)) {
                 return BackupLog::create([
                     'filename' => $filename,

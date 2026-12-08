@@ -661,9 +661,9 @@ h1, h2, h3, h4 {
 /* ---------- Tabs ---------- */
 .th-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   border-bottom: 1px solid var(--border-subtle);
-  overflow-x: auto;
   margin-bottom: 20px;
 }
 .th-tab {
@@ -913,11 +913,14 @@ h1, h2, h3, h4 {
 
 @media (max-width: 720px) {
   .th-content { padding: 14px; }
-  .th-header { padding: 0 14px; }
+  .th-header { padding: 0 12px; gap: 8px; }
+  .th-header-left { min-width: 0; flex: 1; overflow: hidden; gap: 8px; }
+  .th-header-right { flex-shrink: 0; gap: 6px; }
+  .th-page-title { font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .th-breadcrumbs { display: none; }
   .th-search-wrap { display: none; }
   .th-grid-6, .th-grid-4, .th-grid-3, .th-grid-2, .th-form-grid, .th-form-grid-3 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .th-demo-banner { flex-direction: column; align-items: flex-start; padding: 8px 14px; }
   .th-cal-cell { min-height: 76px; padding: 5px; }
 }
