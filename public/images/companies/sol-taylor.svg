@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="12" fill="#1B365D"/>
+  <rect x="6" y="6" width="52" height="52" rx="8" stroke="#B48A3E" stroke-width="1.5" stroke-opacity="0.7"/>
+  <path d="M20 42V22H26.5L32 31.5L37.5 22H44V42H39V30L33.5 39H30.5L25 30V42H20Z" fill="#FFFFFF" opacity="0.16"/>
+  <path d="M18 40L26 24L33 34L40 20L46 32" stroke="#E5C17B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="40" cy="20" r="2.8" fill="#FFFFFF"/>
+  <text x="32" y="51" text-anchor="middle" font-family="Inter, sans-serif" font-weight="700" font-size="9.5" letter-spacing="1.4" fill="#FFFFFF">STI</text>
+</svg>

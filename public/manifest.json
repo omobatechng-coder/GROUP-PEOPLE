@@ -1,0 +1,16 @@
+{
+  "name": "TEAMHUB — Central Staff Management Portal",
+  "short_name": "TEAMHUB",
+  "description": "One Team. Three Companies. One Hub. Sol-Taylor Investments | Meat Connoisseur | WARE LOG",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F1F3D",
+  "theme_color": "#0F1F3D",
+  "icons": [
+    {
+      "src": "/images/teamhub-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
