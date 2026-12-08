@@ -31,6 +31,22 @@ TEAMHUB is a production-ready, multi-company HR, staff management, and employee 
 
 ---
 
+## Live Preview Hosting (Shareable HTTPS URL for Mobile & Desktop Testing)
+
+### Option A: 1-Click Free HTTPS Live Preview on Render
+Deploy directly from this GitHub repository (uses `Dockerfile` + `render.yaml`, auto-migrates and seeds the demo database):
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/omobatechng-coder/GROUP-PEOPLE)
+
+Direct link: https://render.com/deploy?repo=https://github.com/omobatechng-coder/GROUP-PEOPLE
+
+### Option B: Instant Docker + MySQL 8 Stack (VPS / Local)
+```bash
+docker compose up -d --build
+```
+
+---
+
 ## Local Installation
 
 ### Prerequisites

@@ -1,0 +1,42 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:80"
+    environment:
+      APP_NAME: TEAMHUB
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_URL: http://localhost:8000
+      APP_TIMEZONE: Africa/Lagos
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: teamhub
+      DB_USERNAME: teamhub_user
+      DB_PASSWORD: teamhub_secret_change_me
+      SESSION_DRIVER: database
+      CACHE_STORE: database
+      QUEUE_CONNECTION: database
+      TEAMHUB_DEMO_MODE: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: teamhub
+      MYSQL_USER: teamhub_user
+      MYSQL_PASSWORD: teamhub_secret_change_me
+      MYSQL_ROOT_PASSWORD: root_secret_change_me
+    volumes:
+      - teamhub_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  teamhub_mysql_data:
