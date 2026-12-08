@@ -911,6 +911,31 @@ h1, h2, h3, h4 {
   .th-auth-brand-pane { padding: 32px 24px; }
 }
 
+.th-auth-companies {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #F8FAFC;
+}
+.th-auth-company-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding-right: 8px;
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.th-auth-company-item:last-child {
+  padding-right: 0;
+  border-right: none;
+}
+
 @media (max-width: 720px) {
   .th-content { padding: 14px; }
   .th-header { padding: 0 12px; gap: 8px; }
@@ -921,6 +946,21 @@ h1, h2, h3, h4 {
   .th-search-wrap { display: none; }
   .th-grid-6, .th-grid-4, .th-grid-3, .th-grid-2, .th-form-grid, .th-form-grid-3 {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .th-auth-companies {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    font-size: 11.5px;
+  }
+  .th-auth-company-item {
+    padding-right: 0;
+    padding-bottom: 8px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .th-auth-company-item:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
   }
   .th-cal-cell { min-height: 76px; padding: 5px; }
 }

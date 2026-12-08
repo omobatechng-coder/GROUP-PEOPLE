@@ -23,16 +23,16 @@
 
             <div style="margin-top:34px;padding:16px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);">
                 <div style="font-size:10px;letter-spacing:0.12em;text-transform:uppercase;color:#94A3B8;margin-bottom:10px;font-weight:600;">Participating Group Companies</div>
-                <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:center;font-size:10.5px;font-weight:700;letter-spacing:0.04em;color:#F8FAFC;">
-                    <span style="display:flex;align-items:center;gap:7px;padding-right:8px;border-right:1px solid rgba(255,255,255,0.18);">
+                <div class="th-auth-companies">
+                    <span class="th-auth-company-item">
                         <img src="{{ asset('images/companies/sol-taylor.svg') }}" alt="Sol-Taylor Investments Limited" style="width:22px;height:22px;border-radius:5px;flex-shrink:0;">
                         <span>SOL-TAYLOR INVESTMENTS LIMITED</span>
                     </span>
-                    <span style="display:flex;align-items:center;gap:7px;padding-right:8px;border-right:1px solid rgba(255,255,255,0.18);">
+                    <span class="th-auth-company-item">
                         <img src="{{ asset('images/companies/meat-connoisseur.svg') }}" alt="Meat Connoisseur Nigeria" style="width:22px;height:22px;border-radius:5px;flex-shrink:0;">
                         <span>MEAT CONNOISSEUR NIGERIA</span>
                     </span>
-                    <span style="display:flex;align-items:center;gap:7px;">
+                    <span class="th-auth-company-item">
                         <img src="{{ asset('images/companies/ware-log.svg') }}" alt="WARE LOG CO LTD" style="width:22px;height:22px;border-radius:5px;flex-shrink:0;">
                         <span>WARE LOG CO LTD</span>
                     </span>
