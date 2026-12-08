@@ -76,6 +76,43 @@ class BackupService
             return $log;
         }
 
+        if ($driver === 'pgsql') {
+            $filename = "teamhub_pgsql_{$timestamp}.sql.gz";
+            $dest = "{$dir}/{$filename}";
+            $db = config('database.connections.pgsql');
+
+            if (! empty($db['url'])) {
+                $cmd = sprintf('pg_dump %s | gzip > %s 2>&1', escapeshellarg((string) $db['url']), escapeshellarg($dest));
+            } else {
+                $cmd = sprintf(
+                    'PGPASSWORD=%s pg_dump --host=%s --port=%s --username=%s %s | gzip > %s 2>&1',
+                    escapeshellarg((string) $db['password']),
+                    escapeshellarg((string) $db['host']),
+                    escapeshellarg((string) $db['port']),
+                    escapeshellarg((string) $db['username']),
+                    escapeshellarg((string) $db['database']),
+                    escapeshellarg($dest)
+                );
+            }
+
+            exec($cmd, $output, $exitCode);
+            $size = file_exists($dest) ? (filesize($dest) ?: 0) : 0;
+
+            $log = BackupLog::create([
+                'filename' => $filename,
+                'file_size' => $size,
+                'driver' => $driver,
+                'status' => $exitCode === 0 ? 'completed' : 'failed',
+                'created_by' => $userId ?? auth()->id(),
+                'notes' => $exitCode === 0 ? 'PostgreSQL logical dump saved to private storage.' : implode("\n", $output),
+                'created_at' => now(),
+            ]);
+
+            AuditService::log('system.backup', "PostgreSQL backup {$filename} finished with status {$log->status}", $log);
+
+            return $log;
+        }
+
         // MySQL backup via mysqldump
         $filename = "teamhub_mysql_{$timestamp}.sql.gz";
         $dest = "{$dir}/{$filename}";

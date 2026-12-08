@@ -1,8 +1,16 @@
+databases:
+  - name: teamhub-db
+    databaseName: teamhub
+    user: teamhub
+    plan: free
+    region: oregon
+
 services:
   - type: web
     name: teamhub-portal
     runtime: docker
     plan: free
+    region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /up
     envVars:
@@ -19,9 +27,11 @@ services:
       - key: TEAMHUB_SETUP_SECRET
         generateValue: true
       - key: DB_CONNECTION
-        value: sqlite
-      - key: DB_DATABASE
-        value: /var/www/html/database/database.sqlite
+        value: pgsql
+      - key: DB_URL
+        fromDatabase:
+          name: teamhub-db
+          property: connectionString
       - key: SESSION_DRIVER
         value: database
       - key: SESSION_ENCRYPT
